@@ -21,6 +21,7 @@ from app.api.errors import install_error_handlers
 from app.config import settings
 from app.decision.diagnosis import DiagnosisEngine, DiagnosisSettings
 from app.ml.inference import ModelService
+from app.pages import router as pages_router
 from app.services.prediction_service import PredictionService
 from app.services.sensor_service import SensorService
 
@@ -70,7 +71,13 @@ def create_app() -> FastAPI:
     # Services live on app.state: created once, shared by every request.
     app.state.model_service = build_model_service()
     app.state.prediction_service = PredictionService(app.state.model_service)
-    app.state.sensor_service = SensorService(history_limit=settings.sensor_history_limit)
+    app.state.sensor_service = SensorService(
+        history_limit=settings.sensor_history_limit,
+        store_path=settings.sensor_store_path,
+    )
+    app.state.sensor_store_label = (
+        str(settings.sensor_store_path) if settings.sensor_store_path else "in memory only"
+    )
     # Rule-based layer: separate from the classifier on purpose. It never touches
     # the image and never changes a probability.
     app.state.diagnosis_engine = DiagnosisEngine(
@@ -98,10 +105,17 @@ def create_app() -> FastAPI:
     app.include_router(predict.router, prefix="/api")
     app.include_router(diagnosis.router, prefix="/api")
     app.include_router(sensors.router, prefix="/api")
+    # Browser page for the demo; not part of the API contract.
+    app.include_router(pages_router)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:
-        return {"service": "Leafora API", "docs": "/docs", "health": "/api/health"}
+        return {
+            "service": "Leafora API",
+            "readings": "/readings",
+            "docs": "/docs",
+            "health": "/api/health",
+        }
 
     return app
 

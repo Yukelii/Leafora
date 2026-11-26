@@ -7,16 +7,19 @@ Your groupmate only needs to match this contract:
     returns JSON, e.g.:
         {"diagnosis": "Early Blight", "confidence": 0.88}
 
-Change API_BASE_URL to the IP of the PC/server running Flask
-(phone and PC must be on the same Wi-Fi, e.g. http://192.168.1.10:5000).
+Change API_BASE_URL to the IP of the PC/server running the backend
+(phone and PC must be on the same Wi-Fi, e.g. http://192.168.1.10:8000).
+You can also override it without editing this file, by setting the
+LEAFORA_API_URL environment variable before launching the app.
 """
 import os
 import threading
 
 from kivy.clock import Clock
 
-API_BASE_URL = os.environ.get("LEAFORA_API_URL", "http://192.168.1.10:5000")
+API_BASE_URL = os.environ.get("LEAFORA_API_URL", "http://192.168.100.32:8000")
 SCAN_ENDPOINT = "/api/predict"
+LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30
 
 
@@ -58,6 +61,38 @@ def upload_scan(path, on_ok, on_err):
 # so no phone permission is needed.
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 LOCATION_URL = "https://ipapi.co/json/"
+
+
+def fetch_latest_sensor(on_ok, on_err):
+    """Read the newest ESP32 reading from the backend.
+
+    on_ok({'device_id': str, 'soil_moisture': float, 'temperature': float,
+           'humidity': float}) or on_err(str), always on the Kivy main thread.
+    A 404 is not a crash: it only means the ESP32 has not sent anything yet,
+    so it arrives on_err as the plain text 'No reading yet'.
+    """
+    def work():
+        try:
+            import requests
+            resp = requests.get(API_BASE_URL + LATEST_SENSOR_ENDPOINT, timeout=10)
+            if resp.status_code == 404:
+                Clock.schedule_once(lambda dt: on_err("No reading yet"))
+                return
+            resp.raise_for_status()
+            body = resp.json()
+            reading = body.get("reading") or {}
+            data = {
+                "device_id": body.get("device_id") or reading.get("device_id") or "node",
+                "soil_moisture": float(reading["soil_moisture"]),
+                "temperature": float(reading["temperature"]),
+                "humidity": float(reading["humidity"]),
+            }
+            Clock.schedule_once(lambda dt: on_ok(data))
+        except Exception as exc:  # server down, bad JSON, wrong IP...
+            msg = str(exc)
+            Clock.schedule_once(lambda dt: on_err(msg))
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def fetch_weather(on_ok, on_err):

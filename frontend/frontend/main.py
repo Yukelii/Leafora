@@ -803,6 +803,9 @@ class LeaforaApp(App):
             self._dummy_feed = dummy_sensors.DummySensorFeed()
             self.refresh_dummy_vitals(0)
             Clock.schedule_interval(self.refresh_dummy_vitals, dummy_sensors.DUMMY_INTERVAL_SECONDS)
+        else:
+            self.refresh_live_vitals()
+            Clock.schedule_interval(lambda dt: self.refresh_live_vitals(), 60)   # every minute
 
     # ---------------------------------------------------------- saved settings
     def _prefs_store(self):
@@ -834,6 +837,23 @@ class LeaforaApp(App):
         self.soil_moisture = reading['soil_moisture']
         self.sensor_temp = reading['temperature']
         self.humidity = reading['humidity']
+
+    def refresh_live_vitals(self):
+        """Ask the backend for the newest ESP32 reading and show it in the Vitals card."""
+        api_client.fetch_latest_sensor(self._vitals_ok, self._vitals_failed)
+
+    def _vitals_ok(self, data):
+        self.soil_moisture = data['soil_moisture']
+        self.sensor_temp = data['temperature']
+        self.humidity = data['humidity']
+        self.node_name = data['device_id']
+        self.node_live = True
+        self.node_synced = 'Last synced just now'
+
+    def _vitals_failed(self, msg):
+        print('VITALS ERROR:', msg)
+        self.node_live = False
+        self.node_synced = 'No reading yet' if msg == 'No reading yet' else 'Sensor node offline'
 
     def refresh_weather(self):
         api_client.fetch_weather(self._weather_ok, self._weather_failed)

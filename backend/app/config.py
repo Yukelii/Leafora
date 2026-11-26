@@ -24,6 +24,18 @@ def _env_list(name: str, default: str) -> list[str]:
     return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
 
 
+def _env_optional_path(name: str, default: Path) -> Path | None:
+    """Path from the environment, or None when the value is set to empty.
+
+    An empty value is the way to say "keep readings in memory only" - useful on
+    a read-only host where nothing can be written to disk.
+    """
+    raw = os.getenv(name)
+    if raw is not None and not raw.strip():
+        return None
+    return _env_path(name, default)
+
+
 #: Stage-2 export: the lab model fine-tuned on real field photos.
 FIELD_MODEL_PATH = BACKEND_ROOT / "models" / "exported" / "leafora_densenet121_field.keras"
 #: Stage-1 export: the notebook-reproduction lab model.
@@ -71,6 +83,13 @@ class Settings:
     #: How many recent readings the development store keeps in memory.
     sensor_history_limit: int = field(
         default_factory=lambda: int(os.getenv("SENSOR_HISTORY_LIMIT", "200"))
+    )
+    #: JSON Lines file the readings are appended to, so history survives a restart.
+    #: Set SENSOR_STORE_PATH to an empty value to keep readings in memory only.
+    sensor_store_path: Path | None = field(
+        default_factory=lambda: _env_optional_path(
+            "SENSOR_STORE_PATH", BACKEND_ROOT / "data" / "readings.jsonl"
+        )
     )
 
     # --- rule-based diagnosis layer ----------------------------------------
