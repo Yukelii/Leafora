@@ -94,7 +94,8 @@ ipconfig
 ```
 
 Look under the Wi-Fi adapter for **IPv4 Address**.
-On this PC it is **192.168.100.32**, and the sketch is already set to it.
+On this PC it is **192.168.18.9**, and the sketch is already set to it.
+It changes whenever you join a different Wi-Fi router - edit the sketch and upload again.
 If the router gives you a different address later, edit `SERVER_URL` in
 the sketch and upload again.
 
@@ -102,17 +103,32 @@ the sketch and upload again.
 
 ## Part 4 - Point the sketch at your PC
 
-Edit the top of `hardware/leafora_upload/leafora_upload.ino`:
+**Your Wi-Fi name and password are no longer inside the sketch.**
+They live in `hardware/secrets.h`, which git ignores, so your home
+password never lands on GitHub.
+
+First time only:
+
+1. Copy `hardware/secrets.example.h` to `hardware/secrets.h`
+2. Open `hardware/secrets.h` and type your real values:
 
 ```cpp
-const char* WIFI_SSID     = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* SERVER_URL    = "http://192.168.100.32:8000";   // this PC - already set
-const char* DEVICE_ID     = "leafora-esp32-01";
+#define WIFI_SSID     "YOUR_WIFI_NAME"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+```
+
+Then edit the server line in `hardware/leafora_upload/leafora_upload.ino`:
+
+```cpp
+const char* SERVER_URL = "http://192.168.18.9:8000";     // this PC - already set
+const char* DEVICE_ID  = "leafora-esp32-01";
 ```
 
 Use your **2.4 GHz** network name. Most ESP32 boards cannot see a 5 GHz-only
 network at all, and the failure looks like a wrong password.
+
+If you upload without `hardware/secrets.h`, the build stops with a clear
+message telling you to create it - it will not fail silently.
 
 ---
 
@@ -147,7 +163,7 @@ The Vitals card now reads the real sensor instead of making numbers up:
 1. In `frontend/frontend/dummy_sensors.py` the line is already
    `USE_DUMMY_SENSORS = False`, so live mode is on.
 2. In `frontend/frontend/api_client.py`, `API_BASE_URL` is already set to
-   `http://192.168.100.32:8000` - the same address as the sketch. If your
+   `http://192.168.18.9:8000` - the same address as the sketch. If your
    router hands out a new address later, change it in **both** places.
 3. Start the app from the `frontend/frontend` folder and do one plant scan.
 4. The Vitals card refreshes **every minute** from `/api/sensors/latest`.

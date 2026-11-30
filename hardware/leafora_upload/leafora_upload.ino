@@ -32,7 +32,9 @@
   --------------------------------------------------
   WHAT YOU MUST EDIT BELOW
   --------------------------------------------------
-    WIFI_SSID / WIFI_PASSWORD  -> your 2.4 GHz network
+    WIFI_SSID / WIFI_PASSWORD  -> live in hardware/secrets.h, NOT here
+                                  (copy secrets.example.h to secrets.h)
+                                  so your password never reaches GitHub
     SERVER_URL                 -> http://<PC LAN IP>:8000
                                   run `ipconfig` on the PC and look for
                                   "IPv4 Address" under the Wi-Fi adapter
@@ -45,13 +47,23 @@
 
 // ---------------- NETWORK CONFIGURATION ----------------
 
-const char* WIFI_SSID     = "Kara";
-const char* WIFI_PASSWORD = "MocaMinnie2026";
+// Wi-Fi name and password come from hardware/secrets.h, which git ignores.
+// If that file is missing, the build stops here with a clear message.
+#if __has_include("../../secrets.h")
+  #include "../../secrets.h"
+#elif __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #error "Missing hardware/secrets.h - copy hardware/secrets.example.h to hardware/secrets.h and fill in your Wi-Fi name and password."
+#endif
+
+// Must match the network the PC is on, and must be 2.4 GHz.
+// WIFI_SSID and WIFI_PASSWORD now come from secrets.h
 
 // The PC running the backend. No trailing slash.
-// This PC's Wi-Fi address is 192.168.100.32 (confirmed).
-// If the router gives you a new address, edit this and upload again.
-const char* SERVER_URL = "http://192.168.100.32:8000";
+// This PC's Wi-Fi address is 192.168.18.9 (checked).
+// Change networks again? Run `ipconfig` and edit this, then upload again.
+const char* SERVER_URL = "http://192.168.18.9:8000";
 
 // Any name you like, 1-64 characters. Appears in the backend log.
 const char* DEVICE_ID = "leafora-esp32-01";
@@ -97,7 +109,7 @@ float readSoilMoisture(int &rawOut) {
 
 void connectWiFi() {
   Serial.print("Connecting to Wi-Fi: ");
-  Serial.println(WIFI_SSID);
+  Serial.println(WIFI_SSID);  // name only, the password is never printed
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);

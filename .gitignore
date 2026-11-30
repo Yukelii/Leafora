@@ -25,6 +25,10 @@ build/
 .env.*
 !.env.example
 
+# Device secrets: your Wi-Fi name and password (the example is kept)
+hardware/secrets.h
+!hardware/secrets.example.h
+
 # Logs and temporary files
 *.log
 *.tmp

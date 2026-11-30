@@ -17,7 +17,7 @@ import threading
 
 from kivy.clock import Clock
 
-API_BASE_URL = os.environ.get("LEAFORA_API_URL", "http://192.168.100.32:8000")
+API_BASE_URL = os.environ.get("LEAFORA_API_URL", "http://192.168.18.9:8000")
 SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30
