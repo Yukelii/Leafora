@@ -2,6 +2,11 @@
 
 What changed today, why, and how to check it. Written for whoever picks this up next.
 
+> **Later the same day: Wi-Fi setup moved from the sketch to the phone app.**
+> The ESP32 now takes its Wi-Fi name, password and backend address over
+> **Bluetooth (BLE)** and stores them in its own flash, so a new network or a new
+> laptop address no longer needs a re-upload. See section 8 at the end.
+
 ---
 
 ## 1. Hardware sketches (new `hardware/` folder)
@@ -9,7 +14,7 @@ What changed today, why, and how to check it. Written for whoever picks this up 
 | File | What it is |
 |---|---|
 | `hardware/component_test/component_test.ino` | Standalone test. Reads the soil sensor and the **DHT11** and prints them to the Serial Monitor every 2 s. No Wi-Fi, nothing sent anywhere. Use it to prove the parts work. |
-| `hardware/leafora_upload/leafora_upload.ino` | Sends a reading to `POST /api/sensors` every 60 s. Wi-Fi name/password, server URL and soil calibration live at the top of the file. |
+| `hardware/leafora_upload/leafora_upload.ino` | Sends a reading to `POST /api/sensors` every 60 s. Wi-Fi details may come from `hardware/secrets.h` (first run) or from the app over Bluetooth (section 8). |
 | `hardware/README.md` | Wiring tables, the steps to run, battery wiring (4 x AA rechargeable into **VIN**, never 3V3), the firewall fix, and a troubleshooting table. |
 
 Wiring used by both sketches:
@@ -79,3 +84,60 @@ cd backend
 - **The app points at a LAN address.** `http://192.168.100.32:8000` only works while the phone is on the same Wi-Fi and the backend is running on this PC. For a phone that works anywhere, the backend has to be deployed and the address changed (or set through `LEAFORA_API_URL`).
 - **The ESP32 had not reached the backend by the end of this session.** Every request in the server log came from the PC itself. The server, the firewall rule and the API were all proven working with a test post (201 Created), so the failure is on the board side — most likely Wi-Fi (the ESP32 only sees 2.4 GHz) or a failed DHT11 read, which skips the send. Check the Serial Monitor at 115200.
 - **Two rows in the history are test posts** (`test-from-pc`, `leafora-esp32-01`) created while diagnosing, not real sensor data. Delete `backend/data/readings.jsonl` to start clean.
+
+---
+
+## 8. Bluetooth (BLE) Wi-Fi setup — added later the same day
+
+The goal: change the ESP32's Wi-Fi and backend address from the app, without
+editing `secrets.h` or uploading a sketch again. Nothing that already worked
+was replaced: the endpoint (`POST /api/sensors`), the payload, the 60-second
+interval, the pins, the DHT11 read and the soil calibration are all unchanged.
+
+### Files
+
+| File | Status | What changed |
+|---|---|---|
+| `hardware/leafora_upload/leafora_upload.ino` | **replaced** | Adds BLE + Preferences, non-blocking Wi-Fi state machine, retry every 30 s; `SERVER_URL` became `SERVER_URL_DEFAULT` (first-run only). `secrets.h` is now optional. |
+| `hardware/secrets.example.h`, `hardware/secrets.h` | unchanged | still the optional first-run default |
+| `frontend/frontend/ble_wifi.py` | **new** | BLE scanning, connecting, sending the details, reading status back. Runs in a background thread, reports on the Kivy thread. |
+| `frontend/frontend/main.py` | edited | New `WifiSetupPopup`; Settings gets `open_wifi_setup()`, `wifi_save()`, `wifi_refresh_status()`, `wifi_forget()`; stage text, ESP32 IP and a helper that fills in this laptop's own IP. |
+| `frontend/frontend/leafora.kv` | edited | New “ESP32 Wi-Fi setup” card on the Settings screen and a `<WifiSetupPopup>` block (SSID field, password field with Show/Hide, backend address field, Save & Connect, Check status, Forget Wi-Fi, status line). |
+| `hardware/README.md` | edited | Part 4 rewritten, new **Part 4b** (testing the whole Bluetooth flow), new troubleshooting rows. |
+
+### Protocol (both sides must agree)
+
+Service `6e400001-…`, write to `6e400002-…`, notifications from `6e400003-…`.
+Plain text lines, no JSON library needed on the board:
+
+```
+app -> board:  cmd=status  |  cmd=forget  |  cmd=wifi / ssid=.. / pass=.. / server=..
+board -> app:  stage=.. / message=.. / ip=..          (in chunks of ≤ 100 bytes)
+```
+
+Stages: `ready`, `connecting_wifi`, `connected`, `failed`.
+
+### What the board does now
+
+- Loads Wi-Fi name/password/backend URL from Preferences (namespace `leafora`) at boot; falls back to `secrets.h`, then to `SERVER_URL_DEFAULT`.
+- Saves them on every successful command, so they survive a power cut and a re-flash.
+- Connects **without blocking**: a 20-second timeout, retry every 30 seconds, and it keeps reading sensors and answering Bluetooth while it tries.
+- Reconnects by itself after the router drops it.
+- Stays advertised over Bluetooth when no Wi-Fi is saved, so it is always configurable.
+- Prints the Wi-Fi **name** and backend URL only — never the password.
+
+### How to test
+
+1. `python -m pip install bleak` (once), Bluetooth on.
+2. Backend running (`start_server.bat`), then start the app.
+3. Settings > ESP32 Wi-Fi setup > Configure Wi-Fi > type the SSID and password > **Save & Connect**.
+4. Status should walk `Searching → Connecting → Waiting → Connecting to Wi-Fi → Wi-Fi Connected`.
+5. Within a minute the Vitals card shows new numbers, and `/readings` gets a new row.
+
+Wrong password shows `Connection Failed` and the board keeps waiting — retype and try again.
+
+### Still open
+
+- **The phone cannot do this yet.** A Kivy Android build needs `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN` permissions in an APK that does not exist yet. The app detects Android and says so plainly instead of failing silently. Bluetooth setup works from the laptop today.
+- **Only detected by name.** The app looks for a device whose name starts with `LEAFORA` or that advertises the service UUID. That is enough for one board; two boards in the same room would both look like candidates.
+- **Not compiled here.** There is no Arduino toolchain on this machine, so the sketch's real test is the upload. The Python side was checked: all files compile, the layout file parses, and the new popup builds with the real widget classes.

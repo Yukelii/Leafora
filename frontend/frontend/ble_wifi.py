@@ -1,0 +1,228 @@
+"""Leafora - Wi-Fi setup over Bluetooth Low Energy (BLE).
+
+The ESP32 sketch advertises itself as "Leafora-ESP32" and listens on a small
+custom BLE service. This module finds it, sends the Wi-Fi name and password,
+and reports the stages the Settings screen shows:
+
+    searching -> connecting -> waiting -> connecting_wifi -> connected
+                                                       -> failed
+
+PROTOCOL (must match hardware/leafora_upload/leafora_upload.ino)
+    Service 6e400001-b5a3-f393-e0a9-e50e24dcca9e
+    App -> board (write):   6e400002-b5a3-f393-e0a9-e50e24dcca9e
+    Board -> app (notify):  6e400003-b5a3-f393-e0a9-e50e24dcca9e
+
+    app sends (each block ends with a blank line):
+        cmd=status
+        cmd=forget
+        cmd=wifi / ssid=<name> / pass=<password> / server=<url>
+
+    board answers (line based, sent in small chunks):
+        stage=<token> / message=<text> / ip=<addr or ->
+
+The Wi-Fi password only ever travels over this local Bluetooth link and is
+never printed by the board or stored by the backend.
+
+This works on Windows/macOS/Linux with the 'bleak' package. On Android it needs
+an APK built with Bluetooth permissions, which this project does not have yet,
+so the phone shows a clear message instead of failing silently.
+"""
+import asyncio
+import threading
+
+from kivy.clock import Clock
+from kivy.utils import platform
+
+DEVICE_NAME = 'LEAFORA'               # advertising name, upper-cased compare
+SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
+RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'   # app writes here
+TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'   # board notifies here
+
+SCAN_SECONDS = 8.0
+CONNECT_TIMEOUT = 20.0
+CHUNK = 20                            # small writes keep every phone happy
+STATUS_WAIT = 25.0                    # how long to wait for the Wi-Fi result
+
+
+def _status_line(text):
+    return text if text.endswith('\n\n') else text + '\n\n'
+
+
+def _parse(buffer):
+    """Turn one accumulated notification into {'stage':..,'message':..,'ip':..}."""
+    if not buffer.endswith('\n'):
+        return None
+    fields = {}
+    for line in buffer.split('\n'):
+        if '=' in line:
+            key, value = line.split('=', 1)
+            fields[key.strip()] = value.strip()
+    if 'stage' not in fields:
+        return None
+    return fields
+
+
+class WifiConfigurator:
+    """Runs the BLE work in the background and reports back on the Kivy thread."""
+
+    def __init__(self, on_status):
+        # on_status(stage, message, ip) - always called on the Kivy main thread
+        self._on_status = on_status
+        self._loop = None
+        self._thread = None
+        self._busy = False
+
+    # ------------------------------------------------------------ public API
+    def available(self):
+        """(ok, message). Why BLE setup cannot run here, when it cannot."""
+        if platform == 'android':
+            return False, ('Wi-Fi setup over Bluetooth needs the phone build with '
+                           'Bluetooth permissions. Use the laptop for now.')
+        try:
+            import bleak  # noqa: F401
+        except Exception:
+            return False, 'Bluetooth library missing on this PC. Run: pip install bleak'
+        return True, ''
+
+    def configure(self, ssid, password, server_url=''):
+        """Scan, connect, send the details, and follow the board's status."""
+        if self._busy:
+            self._emit('failed', 'Already talking to the ESP32. Give it a moment.')
+            return
+        self._busy = True
+        self._run(self._do_configure(ssid, password, server_url))
+
+    def refresh_status(self):
+        self._run(self._do_status())
+
+    def forget(self):
+        self._run(self._do_forget())
+
+    # ------------------------------------------------------------ plumbing
+    def _emit(self, stage, message, ip='-'):
+        Clock.schedule_once(lambda dt: self._on_status(stage, message, ip), 0)
+
+    def _run(self, coro):
+        """Start the asyncio loop once, then hand this job to it."""
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+            self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+            self._thread.start()
+
+        async def guarded():
+            try:
+                await coro
+            except Exception as exc:
+                message = str(exc) or exc.__class__.__name__
+                self._emit('failed', self._explain(message))
+            finally:
+                self._busy = False
+
+        asyncio.run_coroutine_threadsafe(guarded(), self._loop)
+
+    @staticmethod
+    def _explain(message):
+        low = message.lower()
+        if 'not found' in low or 'no esp32' in low:
+            return 'ESP32 not found. Power it on and keep it near the laptop.'
+        if 'notify' in low or 'characteristic' in low:
+            return 'Connected, but the board did not answer. Re-upload the sketch.'
+        if 'timeout' in low or 'timed out' in low:
+            return 'The ESP32 did not answer in time. Press its reset button.'
+        if 'not permitted' in low or 'access is denied' in low or '0x5' in low:
+            return 'Bluetooth is off, or another app is holding the ESP32.'
+        return 'Bluetooth error: ' + message
+
+    # ------------------------------------------------------------ the work
+    async def _find_device(self):
+        from bleak import BleakScanner
+
+        def matches(device, adv):
+            name = (adv.local_name or device.name or '').upper()
+            uuids = {str(u).lower() for u in (adv.service_uuids or [])}
+            return name.startswith(DEVICE_NAME) or SERVICE_UUID in uuids
+
+        return await BleakScanner.find_device_by_filter(matches, timeout=SCAN_SECONDS)
+
+    async def _listen(self, client, want_result, seconds):
+        """Collect status notifications; returns the last complete message."""
+        from bleak import BleakClient  # noqa: F401  (kept for typing clarity)
+        buffer = {'text': ''}
+        done = {'event': asyncio.Event(), 'fields': None}
+
+        def on_notify(sender, data):
+            buffer['text'] += bytes(data).decode('utf-8', 'ignore')
+            fields = _parse(buffer['text'])
+            if fields:
+                buffer['text'] = ''
+                done['fields'] = fields
+                self._emit(fields['stage'], fields.get('message', ''),
+                           fields.get('ip', '-'))
+                if want_result and fields['stage'] in ('connected', 'failed'):
+                    done['event'].set()
+
+        await client.start_notify(TX_UUID, on_notify)
+        try:
+            await asyncio.wait_for(done['event'].wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            try:
+                await client.stop_notify(TX_UUID)
+            except Exception:
+                pass
+        return done['fields']
+
+    async def _write_blocks(self, client, text):
+        data = _status_line(text).encode('utf-8')
+        for start in range(0, len(data), CHUNK):
+            piece = data[start:start + CHUNK]
+            await client.write_gatt_char(RX_UUID, piece, response=True)
+            await asyncio.sleep(0.05)
+
+    async def _do_configure(self, ssid, password, server_url):
+        from bleak import BleakClient
+
+        self._emit('searching', 'Searching for the ESP32...')
+        device = await self._find_device()
+        if device is None:
+            raise RuntimeError('No ESP32 found nearby')
+
+        self._emit('connecting', 'Found it. Connecting...')
+        async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
+            self._emit('waiting', 'Connected. Sending your Wi-Fi details...')
+            block = 'cmd=wifi\nssid=' + ssid + '\npass=' + password
+            if server_url:
+                block += '\nserver=' + server_url
+            await self._write_blocks(client, block)
+
+            self._emit('connecting_wifi', 'ESP32 is joining your Wi-Fi...')
+            await self._listen(client, want_result=True, seconds=STATUS_WAIT)
+
+    async def _do_status(self):
+        from bleak import BleakClient
+
+        self._emit('searching', 'Searching for the ESP32...')
+        device = await self._find_device()
+        if device is None:
+            raise RuntimeError('No ESP32 found nearby')
+
+        self._emit('connecting', 'Found it. Connecting...')
+        async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
+            await self._write_blocks(client, 'cmd=status')
+            fields = await self._listen(client, want_result=False, seconds=8.0)
+            if fields is None:
+                raise RuntimeError('The ESP32 did not answer')
+
+    async def _do_forget(self):
+        from bleak import BleakClient
+
+        self._emit('searching', 'Searching for the ESP32...')
+        device = await self._find_device()
+        if device is None:
+            raise RuntimeError('No ESP32 found nearby')
+
+        self._emit('connecting', 'Found it. Connecting...')
+        async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
+            await self._write_blocks(client, 'cmd=forget')
+            await self._listen(client, want_result=False, seconds=8.0)

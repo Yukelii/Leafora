@@ -77,6 +77,25 @@ nothing and you will chase a Wi-Fi problem that is not there.
 
 Leave that terminal open - the backend stops the moment you close it.
 
+### Starting it next time (one click)
+
+`start_server.bat` in the project root does that same `cd backend` and
+`uvicorn` line for you. Just **double-click it** and keep its window open.
+It runs from the project root, so it also works if the folder is moved or the
+laptop is restarted. If it says `[ERROR] The virtual environment .venv was
+not found`, run the three lines above once.
+
+Two things to know:
+
+- **The server must be running before the ESP32 sends.** If the window is
+  closed, the board's readings bounce and it prints `No answer from the
+  server (-1)` - that is not a broken board.
+- **Restarting the laptop stops it.** After a restart, double-click
+  `start_server.bat` again, before you open the app.
+
+Check it is up with <http://localhost:8000/readings>. If the browser says the
+page cannot be reached, the server is not running - start it again.
+
 Check it from the PC's own browser first: <http://localhost:8000/docs>
 (interactive) or <http://localhost:8000/api/sensors/latest>.
 
@@ -103,11 +122,12 @@ the sketch and upload again.
 
 ## Part 4 - Point the sketch at your PC
 
-**Your Wi-Fi name and password are no longer inside the sketch.**
-They live in `hardware/secrets.h`, which git ignores, so your home
-password never lands on GitHub.
+**The Wi-Fi name and password no longer need to be in the sketch at all.**
+The app can send them over Bluetooth (Part 4b). `hardware/secrets.h` is only a
+first-run default, so a brand new board has something to try before the app
+talks to it.
 
-First time only:
+First time only (optional):
 
 1. Copy `hardware/secrets.example.h` to `hardware/secrets.h`
 2. Open `hardware/secrets.h` and type your real values:
@@ -117,18 +137,69 @@ First time only:
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 ```
 
-Then edit the server line in `hardware/leafora_upload/leafora_upload.ino`:
+No `secrets.h`? The board still builds and waits for the app to send Wi-Fi
+details over Bluetooth.
+
+The backend address is now **saved in the board's flash** (Preferences) and
+can be changed from the app, so a new laptop IP no longer needs a new upload:
 
 ```cpp
-const char* SERVER_URL = "http://192.168.18.9:8000";     // this PC - already set
-const char* DEVICE_ID  = "leafora-esp32-01";
+const char* SERVER_URL_DEFAULT = "http://192.168.18.9:8000";   // first-run only
+const char* DEVICE_ID          = "leafora-esp32-01";
 ```
 
 Use your **2.4 GHz** network name. Most ESP32 boards cannot see a 5 GHz-only
 network at all, and the failure looks like a wrong password.
 
-If you upload without `hardware/secrets.h`, the build stops with a clear
-message telling you to create it - it will not fail silently.
+---
+
+## Part 4b - Change Wi-Fi from the app over Bluetooth (no upload)
+
+The ESP32 advertises itself as **Leafora-ESP32**. The app's Settings screen has
+a **Configure Wi-Fi** card that finds it, sends the new name and password, and
+shows the board's answer.
+
+**On the laptop**
+
+1. Install the Bluetooth library once:
+
+```
+python -m pip install bleak
+```
+
+2. Turn Bluetooth ON. The board must be powered and within a few metres.
+3. Start the backend (`start_server.bat`), then start the app.
+4. Settings > **ESP32 Wi-Fi setup** > **Configure Wi-Fi**.
+5. Type the Wi-Fi name, the password (tap **Show** to check it), and leave the
+   **Backend address** as it is - the app fills in this laptop's own address.
+6. Tap **Save & Connect**. The status line walks through:
+
+```
+Searching for ESP32 -> Connecting to ESP32 -> Waiting for Wi-Fi credentials
+-> Connecting to Wi-Fi -> Wi-Fi Connected
+```
+
+7. The board saves the details in its own flash and starts posting readings
+   within a minute. Pressing **Check status** later asks it again,
+   **Forget Wi-Fi** erases the saved details.
+
+**How to test the whole process**
+
+| Test | What you should see |
+|---|---|
+| Correct name and password | `Wi-Fi Connected`, and the Vitals card numbers change within a minute |
+| Wrong password | `Connection Failed` with a hint; the board keeps waiting, nothing is bricked |
+| Board off or far away | `Connection Failed - ESP32 not found` after about 8 seconds |
+| No Wi-Fi ever saved | the board stays advertised over Bluetooth and waits |
+| Router restarted | the board notices, retries every 30 seconds by itself |
+| Laptop IP changed | reopen the app; it fills in the new address, tap **Save & Connect** |
+
+**The Wi-Fi password never reaches the backend.** It only travels over the
+local Bluetooth link into the board's flash, and the sketch never prints it.
+
+> **Phone note:** this needs an APK built with Bluetooth permissions, which
+> this project does not have yet. On the phone the button says so instead of
+> failing quietly - use the laptop for Wi-Fi setup for now.
 
 ---
 
@@ -259,6 +330,17 @@ the time. That is why there is no clock module in the parts list.
 | Board reboots every few seconds on battery | Battery too flat, or no capacitor across VIN and GND |
 | Board dead after wiring the battery | Battery was connected to `3V3` instead of `VIN` |
 
+**Bluetooth Wi-Fi setup**
+
+| What you see | What it means |
+|---|---|
+| `Bluetooth library missing` | Run `python -m pip install bleak` |
+| `ESP32 not found` | Board not powered, Bluetooth off, or more than a few metres away |
+| Stuck on `Connecting to ESP32` | Another app is still connected to it; close it and press the board's reset |
+| `Connection Failed` with a hint | Wrong password, or a 5 GHz-only network. Fix it and tap **Save & Connect** again - nothing is broken |
+| Nothing happens on the phone | The phone build needs Bluetooth permissions; use the laptop |
+| Works, then stops after hours | The board retries Wi-Fi every 30 seconds; check the router is on the 2.4 GHz band |
+
 Windows Firewall: the first time the backend listens, Windows asks whether to
 allow Python. Choose **Private networks** and allow it. If you dismissed that
 popup, allow Python in Windows Defender Firewall settings for private networks.
@@ -297,3 +379,9 @@ set to Private.
   cleared on restart). It is not a database yet.
 * Units are still "working assumptions" in `backend/app/schemas/sensor.py`.
   Now that the parts are known, those comments can be made final.
+* Wi-Fi details live in the board's own flash (Preferences, namespace `leafora`).
+  Re-flashing the sketch keeps them; the app can overwrite them any time.
+* The BLE protocol is plain text lines (see `frontend/frontend/ble_wifi.py`).
+  Adding a field later means adding one `key=value` line on both sides.
+* **Never** printed by the board: the Wi-Fi password. Serial Monitor shows the
+  Wi-Fi name and the backend URL only.

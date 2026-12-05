@@ -13,11 +13,29 @@ You can also override it without editing this file, by setting the
 LEAFORA_API_URL environment variable before launching the app.
 """
 import os
+import socket
 import threading
 
 from kivy.clock import Clock
 
-API_BASE_URL = os.environ.get("LEAFORA_API_URL", "http://192.168.18.9:8000")
+
+def _lan_ip():
+    """This machine's LAN address, so the app follows the laptop when its IP changes."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5)
+        sock.connect(('8.8.8.8', 80))      # nothing is sent, this only picks the route
+        ip = sock.getsockname()[0]
+        sock.close()
+        return ip
+    except Exception:
+        return ''
+
+
+# LEAFORA_API_URL still wins when you set it; otherwise the backend is assumed to
+# run on this PC, at the address the phone would use to reach it.
+API_BASE_URL = os.environ.get("LEAFORA_API_URL") or \
+    ("http://%s:8000" % (_lan_ip() or '127.0.0.1'))
 SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30

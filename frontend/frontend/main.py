@@ -6,6 +6,7 @@ api_client.py is the only file that talks to the Flask back end.
 """
 import math
 import os
+import socket
 import threading
 import time
 
@@ -25,11 +26,13 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.image import Image as KImage
 from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
 from kivy.uix.screenmanager import Screen, ScreenManager
 from kivy.uix.widget import Widget
 from kivy.utils import platform
 
 import api_client
+import ble_wifi
 import dummy_sensors
 import theme as T
 from kivy.resources import resource_add_path
@@ -745,6 +748,15 @@ class SettingsScreen(Screen):
     pass
 
 
+class WifiSetupPopup(ModalView):
+    """Bluetooth Wi-Fi setup. The .kv block reads these properties."""
+    status_text = StringProperty('Searching for ESP32')
+    busy = BooleanProperty(False)          # True while a BLE job is running
+    connected_ok = BooleanProperty(False)  # True once the board reports a link
+    show_password = BooleanProperty(False) # the eye toggle
+    device_hint = StringProperty('Power the ESP32 on and keep it near this device.')
+
+
 class WipScreen(Screen):
     """Placeholder page for controls that are not built yet."""
     feature = StringProperty('This feature')
@@ -789,6 +801,15 @@ class LeaforaApp(App):
     node_wifi = StringProperty('Wi-Fi connected')
     node_live = BooleanProperty(True)
 
+    # Wi-Fi setup over Bluetooth (Settings > Configure Wi-Fi)
+    wifi_setup_text = StringProperty('Tap Configure Wi-Fi to set up the ESP32')
+    wifi_setup_stage = StringProperty('idle')   # idle|searching|connecting|waiting|connecting_wifi|connected|failed
+    esp32_ip = StringProperty('')
+
+    # created in on_start (the BLE helper must exist after the app is running)
+    _ble = None
+    _wifi_popup = None
+
     @property
     def scan_dir(self):
         return os.path.join(self.user_data_dir, 'scans')
@@ -796,6 +817,7 @@ class LeaforaApp(App):
     def on_start(self):
         Window.softinput_mode = 'below_target'      # keyboard pushes the form up
         Window.bind(on_keyboard=self._on_key)
+        self._ble = ble_wifi.WifiConfigurator(self._on_status)
         self.load_prefs()
         self.refresh_weather()
         Clock.schedule_interval(lambda dt: self.refresh_weather(), 15 * 60)   # every 15 min
@@ -896,6 +918,101 @@ class LeaforaApp(App):
     def show_wip(self, feature):
         self.root.get_screen('wip').feature = feature
         self.root.current = 'wip'
+
+    # ------------------------------------------------------- Wi-Fi setup (BLE)
+    def _local_ip(self):
+        """This laptop's LAN IP, the address the ESP32 has to post to."""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.5)
+            s.connect(('8.8.8.8', 80))          # no data is sent, only routing
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            return ''
+
+    def suggested_server_url(self):
+        """http://<laptop LAN IP>:<port of API_BASE_URL>"""
+        ip = self._local_ip()
+        port = '8000'
+        base = api_client.API_BASE_URL.rstrip('/')
+        if ':' in base.rsplit('/', 1)[-1]:
+            port = base.rsplit(':', 1)[-1]
+        if not ip or base.startswith('http://127.') or base.startswith('http://localhost'):
+            return base                    # backend is on this PC; keep as is
+        return 'http://' + ip + ':' + port
+
+    def open_wifi_setup(self):
+        ok, why = self._ble.available()
+        if not ok:
+            self.show_wip('Bluetooth Wi-Fi setup')
+            self.root.get_screen('wip').feature = why
+            return
+        popup = WifiSetupPopup()
+        popup.ids.server_in.text = self.suggested_server_url()
+        popup.bind(on_dismiss=self._wifi_closed)
+        self._wifi_popup = popup
+        popup.open()
+
+    def _wifi_closed(self, *a):
+        self._wifi_popup = None
+
+    # the popup calls these
+    def wifi_refresh_status(self, popup=None):
+        self._ble.refresh_status()
+
+    def wifi_forget(self, popup=None):
+        self.wifi_setup_stage = 'searching'
+        self._ble.forget()
+
+    def wifi_save(self, popup=None):
+        popup = popup or self._wifi_popup
+        if popup is None:
+            return
+        ssid = popup.ids.ssid_in.text.strip()
+        password = popup.ids.pass_in.text
+        server = popup.ids.server_in.text.strip()
+        if not ssid:
+            self.wifi_setup_stage = 'failed'
+            self.wifi_setup_text = 'Enter the Wi-Fi name (SSID) first.'
+            return
+        self.wifi_setup_stage = 'searching'
+        self._ble.configure(ssid, password, server)
+
+    STAGE_TEXT = {
+        'searching': 'Searching for ESP32',
+        'connecting': 'Connecting to ESP32',
+        'waiting': 'Waiting for Wi-Fi credentials',
+        'connecting_wifi': 'Connecting to Wi-Fi',
+        'connected': 'Wi-Fi Connected',
+        'failed': 'Connection Failed',
+        'ready': 'ESP32 ready for Wi-Fi details',
+    }
+
+    def _wifi_status(self, stage, message, ip):
+        """Called on the Kivy thread by ble_wifi whenever the board answers."""
+        self.wifi_setup_stage = stage
+        headline = self.STAGE_TEXT.get(stage, 'Waiting')
+        self.wifi_setup_text = headline if not message else headline + ' \u00b7 ' + message
+
+        if ip and ip != '-':
+            self.esp32_ip = ip
+        if stage == 'connected':
+            self.node_wifi = 'Wi-Fi connected'
+            self.node_live = True
+        elif stage in ('failed', 'ready'):
+            self.node_wifi = 'Wi-Fi not connected'
+            self.node_live = False
+
+        popup = self._wifi_popup
+        if popup is not None:
+            popup.status_text = self.wifi_setup_text
+            popup.busy = stage in ('searching', 'connecting', 'waiting', 'connecting_wifi')
+            popup.connected_ok = stage == 'connected'
+
+    def _on_status(self, stage, message, ip='-'):
+        self._wifi_status(stage, message, ip)
 
 
 if __name__ == '__main__':
