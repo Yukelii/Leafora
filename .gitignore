@@ -57,3 +57,9 @@ desktop.ini
 *.markdown
 docs/
 Docs/
+
+# Datasets
+datasets/
+tomato/
+.hormachuelos/
+tomato-leaf-disease-94-accuracy.ipynb

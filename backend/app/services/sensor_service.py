@@ -1,25 +1,19 @@
-"""Sensor processing.
+"""Sensor history, stored in a SQLite database file.
 
-The backend is intentionally stateless in production. A real deployment has no
-place to keep the user's data, and the user's data belongs in the mobile app's
-local SQLite database.
+Each accepted ESP32 reading is saved as one row in a small SQLite file on the
+server (the path comes from `SENSOR_DB_PATH`, default `backend/data/sensors.db`).
+The file is created automatically and survives a restart. Only the newest
+``history_limit`` rows are kept; older rows are removed.
 
-For development and for the live "latest reading" endpoint, readings are kept in
-a small in-process ring buffer. This is marked DEVELOPMENT-ONLY: it is NOT the
-production database.
-
-When a store path is given, each accepted reading is also appended to a JSON
-Lines file, and the file is read back on startup. That keeps the demo history
-alive across restarts (and survives a laptop being closed overnight) without
-adding a database dependency. The file is append-only by design: it is a
-development log, not a table, so nothing rewrites or truncates it silently.
+Pass ``":memory:"`` as the path for tests, so no file is written.
 """
 
 from __future__ import annotations
 
 import logging
-from collections import deque
+import sqlite3
 from datetime import datetime
+from pathlib import Path
 from pathlib import Path
 from threading import Lock
 
@@ -27,55 +21,55 @@ from app.schemas.sensor import SensorReading
 
 logger = logging.getLogger(__name__)
 
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sensor_readings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id     TEXT    NOT NULL,
+    soil_moisture REAL    NOT NULL,
+    temperature   REAL    NOT NULL,
+    humidity      REAL    NOT NULL,
+    pressure      REAL,
+    timestamp     TEXT    NOT NULL
+)
+"""
+
 
 class SensorService:
-    """Keeps the most recent readings in memory, and mirrors them to a file."""
+    """Stores readings in SQLite and returns them as `SensorReading` objects."""
 
-    def __init__(self, history_limit: int = 200, store_path: Path | None = None) -> None:
-        self._readings: deque[SensorReading] = deque(maxlen=max(1, history_limit))
+    def __init__(self, db_path: str | Path = ":memory:", history_limit: int = 200) -> None:
+        self._limit = max(1, history_limit)
         self._lock = Lock()
-        self._store_path = store_path
-        if store_path is not None:
-            self._load_store(store_path)
+        if str(db_path) != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        # One connection shared by all requests; the lock keeps access one at a time.
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute(_SCHEMA)
+        self._conn.commit()
 
-    # -- startup ------------------------------------------------------------
-    def _load_store(self, path: Path) -> None:
-        """Read back the readings saved by earlier runs.
-
-        A half-written or hand-edited line must never stop the server from
-        starting, so each line is parsed on its own and a bad one is skipped.
-        """
-        if not path.is_file():
-            logger.info("No saved readings yet at %s", path)
-            return
-
-        loaded = 0
-        try:
-            with path.open("r", encoding="utf-8") as handle:
-                for line_number, line in enumerate(handle, start=1):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        reading = SensorReading.model_validate_json(line)
-                    except Exception:  # noqa: BLE001 - any bad line is just skipped
-                        logger.warning(
-                            "Skipping unreadable reading at %s line %d", path, line_number
-                        )
-                        continue
-                    self._readings.append(reading)
-                    loaded += 1
-        except OSError as exc:
-            logger.warning("Could not read saved readings from %s: %s", path, exc)
-            return
-
-        logger.info("Loaded %d saved sensor readings from %s", loaded, path)
-
-    # -- writing ------------------------------------------------------------
     def record(self, reading: SensorReading) -> None:
         with self._lock:
-            self._readings.append(reading)
-            self._append_to_store(reading)
+            self._conn.execute(
+                "INSERT INTO sensor_readings "
+                "(device_id, soil_moisture, temperature, humidity, pressure, timestamp) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    reading.device_id,
+                    reading.soil_moisture,
+                    reading.temperature,
+                    reading.humidity,
+                    reading.pressure,
+                    reading.timestamp.isoformat(),
+                ),
+            )
+            # Keep only the newest `history_limit` rows.
+            self._conn.execute(
+                "DELETE FROM sensor_readings WHERE id NOT IN "
+                "(SELECT id FROM sensor_readings ORDER BY id DESC LIMIT ?)",
+                (self._limit,),
+            )
+            self._conn.commit()
         logger.info(
             "Sensor reading accepted: device=%s timestamp=%s",
             reading.device_id,
@@ -101,22 +95,41 @@ class SensorService:
     # -- reading -----------------------------------------------------------
     def latest(self) -> SensorReading | None:
         with self._lock:
-            return self._readings[-1] if self._readings else None
+            row = self._conn.execute(
+                "SELECT * FROM sensor_readings ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return _to_reading(row) if row is not None else None
 
     def recent(self, limit: int = 20) -> list[SensorReading]:
-        """Up to ``limit`` newest readings, oldest first."""
+        """The newest ``limit`` readings, oldest first."""
         with self._lock:
-            return list(self._readings)[-limit:]
+            rows = self._conn.execute(
+                "SELECT * FROM sensor_readings ORDER BY id DESC LIMIT ?",
+                (max(0, limit),),
+            ).fetchall()
+        return [_to_reading(row) for row in reversed(rows)]
 
     def clear(self) -> None:
         """Empty the in-memory buffer. The saved file is deliberately untouched."""
         with self._lock:
-            self._readings.clear()
+            self._conn.execute("DELETE FROM sensor_readings")
+            self._conn.commit()
 
     @property
     def count(self) -> int:
         with self._lock:
-            return len(self._readings)
+            return self._conn.execute("SELECT COUNT(*) FROM sensor_readings").fetchone()[0]
+
+
+def _to_reading(row: sqlite3.Row) -> SensorReading:
+    return SensorReading(
+        device_id=row["device_id"],
+        soil_moisture=row["soil_moisture"],
+        temperature=row["temperature"],
+        humidity=row["humidity"],
+        pressure=row["pressure"],
+        timestamp=datetime.fromisoformat(row["timestamp"]),
+    )
 
 
 def is_stale(reading: SensorReading, max_age_seconds: int = 3600) -> bool:

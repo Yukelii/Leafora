@@ -37,6 +37,7 @@ class PredictionService:
             "confidence": round(result["confidence"], 6),
             "model_version": result["model_version"],
             "timestamp": datetime.now(timezone.utc),
+            "top_3": result["top_3"],
             "probabilities": result["all_probabilities"],
         }
 

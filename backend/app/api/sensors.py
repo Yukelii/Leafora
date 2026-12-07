@@ -11,7 +11,7 @@ import logging
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_sensor_service
+from app.api.deps import get_sensor_service, require_app_key, require_device_key
 from app.api.errors import error_body
 from app.schemas.sensor import (
     LatestSensorResponse,
@@ -31,7 +31,9 @@ router = APIRouter(tags=["sensors"])
     response_model=SensorAckResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Submit one ESP32 sensor reading",
+    dependencies=[Depends(require_device_key)],
     responses={
+        401: {"description": "Missing or invalid device key"},
         422: {"description": "Payload failed validation"},
     },
 )
@@ -59,7 +61,11 @@ def submit_reading(
     "/sensors/latest",
     response_model=LatestSensorResponse,
     summary="Latest accepted sensor reading",
-    responses={404: {"description": "No reading has been received yet"}},
+    dependencies=[Depends(require_app_key)],
+    responses={
+        401: {"description": "Missing or invalid API key"},
+        404: {"description": "No reading has been received yet"},
+    },
 )
 def latest_reading(
     service: SensorService = Depends(get_sensor_service),

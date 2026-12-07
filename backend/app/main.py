@@ -38,6 +38,7 @@ def build_model_service() -> ModelService:
         class_names_path=settings.class_names_path,
         model_version=settings.model_version,
         image_size=settings.image_size,
+        prediction_views=settings.prediction_views,
     )
 
 
@@ -72,12 +73,12 @@ def create_app() -> FastAPI:
     app.state.model_service = build_model_service()
     app.state.prediction_service = PredictionService(app.state.model_service)
     app.state.sensor_service = SensorService(
+        db_path=settings.sensor_db_path,
         history_limit=settings.sensor_history_limit,
-        store_path=settings.sensor_store_path,
     )
-    app.state.sensor_store_label = (
-        str(settings.sensor_store_path) if settings.sensor_store_path else "in memory only"
-    )
+    # API keys are read once from the environment. Empty means nothing matches.
+    app.state.app_api_key = settings.api_key
+    app.state.device_api_keys = settings.device_api_keys
     # Rule-based layer: separate from the classifier on purpose. It never touches
     # the image and never changes a probability.
     app.state.diagnosis_engine = DiagnosisEngine(

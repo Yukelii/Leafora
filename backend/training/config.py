@@ -78,6 +78,21 @@ FINETUNE_UNFREEZE_FROM = os.getenv("FINETUNE_UNFREEZE_FROM", "conv5_block1")
 #: the real photos we have.
 FINETUNE_FIELD_SAMPLE = float(os.getenv("FINETUNE_FIELD_SAMPLE", "1.0"))
 
+# --- image variation (stage 2, NOT part of the notebook) -------------------
+#: The notebook trains on jitter-free images, which is why stage 1 holds up on
+#: lab photos and not on real ones. Stage 2 varies the TRAINING batches only:
+#: rotate, zoom, shift, brightness, contrast and colour. Validation photos are
+#: left untouched, so the field accuracy stays an honest number.
+#: 0 turns the variation off again (an escape hatch, not the intended setting).
+AUGMENT_ENABLED = os.getenv("AUGMENT_ENABLED", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+#: Multiplies every strength in `training/augmentation.py::DEFAULT_STRENGTH`.
+AUGMENT_SCALE = float(os.getenv("AUGMENT_SCALE", "1.0"))
+
 #: The stage-2 model is exported under its own name so the lab model is never lost.
 FINETUNED_MODEL_NAME = "leafora_densenet121_field.keras"
 FINETUNED_MODEL_PATH = EXPORT_DIR / FINETUNED_MODEL_NAME
