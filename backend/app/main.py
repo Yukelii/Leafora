@@ -21,6 +21,7 @@ from app.api.errors import install_error_handlers
 from app.config import settings
 from app.decision.diagnosis import DiagnosisEngine, DiagnosisSettings
 from app.ml.inference import ModelService
+from app.pages import router as pages_router
 from app.services.prediction_service import PredictionService
 from app.services.sensor_service import SensorService
 
@@ -105,10 +106,17 @@ def create_app() -> FastAPI:
     app.include_router(predict.router, prefix="/api")
     app.include_router(diagnosis.router, prefix="/api")
     app.include_router(sensors.router, prefix="/api")
+    # Browser page for the demo; not part of the API contract.
+    app.include_router(pages_router)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:
-        return {"service": "Leafora API", "docs": "/docs", "health": "/api/health"}
+        return {
+            "service": "Leafora API",
+            "readings": "/readings",
+            "docs": "/docs",
+            "health": "/api/health",
+        }
 
     return app
 

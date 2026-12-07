@@ -25,6 +25,10 @@ build/
 .env.*
 !.env.example
 
+# Device secrets: your Wi-Fi name and password (the example is kept)
+hardware/secrets.h
+!hardware/secrets.example.h
+
 # Logs and temporary files
 *.log
 *.tmp
@@ -33,6 +37,7 @@ build/
 # Local databases and runtime data
 *.db
 *.sqlite3
+backend/data/
 
 # Editor and IDE settings
 .idea/
@@ -43,6 +48,9 @@ build/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Assistant workspace (attachments, screenshots)
+.hormachuelos/
 
 # Documentation: all Markdown files and the docs folders
 *.md

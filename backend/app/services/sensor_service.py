@@ -14,6 +14,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from pathlib import Path
 from threading import Lock
 
 from app.schemas.sensor import SensorReading
@@ -75,6 +76,23 @@ class SensorService:
             reading.timestamp.isoformat(),
         )
 
+    def _append_to_store(self, reading: SensorReading) -> None:
+        """Add one line to the store. Called with the lock held.
+
+        Saving is a convenience: if the disk refuses (permissions, full drive),
+        the reading is still accepted and still visible through the API.
+        """
+        path = self._store_path
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(reading.model_dump_json() + "\n")
+        except OSError as exc:
+            logger.warning("Could not save reading to %s: %s", path, exc)
+
+    # -- reading -----------------------------------------------------------
     def latest(self) -> SensorReading | None:
         with self._lock:
             row = self._conn.execute(
@@ -92,6 +110,7 @@ class SensorService:
         return [_to_reading(row) for row in reversed(rows)]
 
     def clear(self) -> None:
+        """Empty the in-memory buffer. The saved file is deliberately untouched."""
         with self._lock:
             self._conn.execute("DELETE FROM sensor_readings")
             self._conn.commit()

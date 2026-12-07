@@ -6,14 +6,16 @@ api_client.py is the only file that talks to the Flask back end.
 """
 import math
 import os
+import socket
 import threading
 import time
 
+from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
-from kivy.graphics import Color, Ellipse, Line, PopMatrix, PushMatrix, Rotate
+from kivy.graphics import Color, Ellipse, Line, PopMatrix, PushMatrix, Rotate, Scale
 from kivy.graphics.texture import Texture
 from kivy.metrics import dp
 from kivy.properties import (BooleanProperty, ColorProperty, ListProperty,
@@ -24,11 +26,13 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.image import Image as KImage
 from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
 from kivy.uix.screenmanager import Screen, ScreenManager
 from kivy.uix.widget import Widget
 from kivy.utils import platform
 
 import api_client
+import ble_wifi
 import dummy_sensors
 import theme as T
 from kivy.resources import resource_add_path
@@ -204,6 +208,36 @@ class NavBar(BoxLayout):
     active = StringProperty('garden')
 
 
+class ToggleSwitch(Widget):
+    """Pill switch (dark-green track, white knob). Drawn in leafora.kv."""
+    active = BooleanProperty(False)
+    knob = NumericProperty(0)            # 0 = left, 1 = right (animated)
+
+    def on_active(self, inst, value):
+        Animation.cancel_all(self, 'knob')
+        Animation(knob=1. if value else 0., d=.16, t='out_quad').start(self)
+
+
+class SettingRow(ButtonBehavior, BoxLayout):
+    """One row of a Settings card: icon, title, subtitle, then a value / chevron / switch."""
+    icon = StringProperty('')            # Icons/<icon>.png
+    title = StringProperty('')
+    subtitle = StringProperty('')
+    value = StringProperty('')           # small bold text before the chevron, e.g. 'Light'
+    chevron = BooleanProperty(True)
+    has_switch = BooleanProperty(False)  # True = show the on/off switch instead of a chevron
+    active = BooleanProperty(False)      # the switch state
+    divider = BooleanProperty(True)      # thin line under the row
+
+    def on_release(self):
+        if self.has_switch:
+            self.active = not self.active
+
+
+class LinkLabel(ButtonBehavior, Label):
+    """Small tappable text, e.g. 'Privacy policy'."""
+
+
 class GuideOverlay(Widget):
     """Corner brackets + guide rings over the camera preview (drawn in leafora.kv)."""
 
@@ -273,6 +307,8 @@ class LeafCamera(FloatLayout):
     Android : Kivy's Camera widget.
     """
     status = StringProperty('Tap here to open the camera')
+    zoom = NumericProperty(1.0)      # 1.0 = normal, 1.2 = macro (closer crop)
+    _scale = None
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -293,6 +329,64 @@ class LeafCamera(FloatLayout):
         if USE_CV:
             return self._ev is not None or self._opening
         return self.cam is not None and bool(self.cam.play)
+
+    # ------------------------------------------------------- flash / macro / light
+    def on_zoom(self, inst, value):
+        if self._scale is not None:            # android preview
+            self._scale.x = self._scale.y = value
+
+    def set_macro(self, on):
+        """Macro = 1.2x closer crop (preview + saved photo) and close-focus where supported."""
+        self.zoom = 1.2 if on else 1.0
+        if on:
+            return self._set_android_mode('focus', 'macro', ('auto',))
+        return self._set_android_mode('focus', 'continuous-picture', ('auto',))
+
+    def set_torch(self, on):
+        """Phone flashlight. Returns False when there is no flash (desktop webcams)."""
+        return self._set_android_mode('flash', 'torch' if on else 'off')
+
+    def brightness(self):
+        """Average brightness 0-255 of the live picture, or None when unknown."""
+        try:
+            if USE_CV:
+                return float(self._frame.mean()) if self._frame is not None else None
+            if self.cam is None or self.cam.texture is None:
+                return None
+            sample = self.cam.texture.pixels[::997]          # cheap sample of RGBA bytes
+            rgb = [b for i, b in enumerate(sample) if i % 4 != 3]
+            return sum(rgb) / len(rgb) if rgb else None
+        except Exception:
+            return None
+
+    def _android_cam(self):
+        """The raw android.hardware.Camera behind Kivy's Camera widget (or None)."""
+        try:
+            return self.cam._camera._android_camera
+        except Exception:
+            return None
+
+    def _set_android_mode(self, kind, wanted, fallbacks=()):
+        cam = self._android_cam()
+        if cam is None:
+            return False
+        try:
+            params = cam.getParameters()
+            supported = (params.getSupportedFlashModes() if kind == 'flash'
+                         else params.getSupportedFocusModes())
+            if supported is None:
+                return False
+            for mode in (wanted,) + tuple(fallbacks):
+                if supported.contains(mode):
+                    if kind == 'flash':
+                        params.setFlashMode(mode)
+                    else:
+                        params.setFocusMode(mode)
+                    cam.setParameters(params)
+                    return True
+        except Exception as exc:
+            print('CAMERA PARAM ERROR:', exc)
+        return False
 
     # ------------------------------------------------------------ public API
     def start(self):
@@ -329,6 +423,11 @@ class LeafCamera(FloatLayout):
         try:
             from PIL import Image
             img = Image.open(base + '.png').convert('RGB')
+            if self.zoom > 1.01:                       # macro: keep the same area you saw
+                w, h = img.size
+                cw, ch = int(w / self.zoom), int(h / self.zoom)
+                left, top = (w - cw) // 2, (h - ch) // 2
+                img = img.crop((left, top, left + cw, top + ch))
             if CAMERA_ROTATION:
                 img = img.rotate(CAMERA_ROTATION, expand=True)
             img.save(base + '.jpg', quality=88)
@@ -385,6 +484,11 @@ class LeafCamera(FloatLayout):
             if self._misses > 90:                 # ~3 seconds of nothing
                 self.status = 'Webcam opened but sends no frames.\nIs another app using it?'
             return
+        if self.zoom > 1.01:                              # macro: centre crop
+            fh, fw = frame.shape[:2]
+            ch, cw = int(fh / self.zoom), int(fw / self.zoom)
+            y0, x0 = (fh - ch) // 2, (fw - cw) // 2
+            frame = frame[y0:y0 + ch, x0:x0 + cw].copy()
         h, w = frame.shape[:2]
         self._frame = frame
         if self._tex is None or self._tex.size != (w, h):
@@ -419,6 +523,7 @@ class LeafCamera(FloatLayout):
         with self.cam.canvas.before:
             PushMatrix()
             self._rot = Rotate(angle=CAMERA_ROTATION)
+            self._scale = Scale(self.zoom, self.zoom, 1)
         with self.cam.canvas.after:
             PopMatrix()
         self.add_widget(self.cam)
@@ -444,11 +549,22 @@ class LeafCamera(FloatLayout):
         self.cam.size = (self.height, self.width) if CAMERA_ROTATION % 180 else self.size
         self.cam.center = self.center
         self._rot.origin = self.cam.center
+        if self._scale is not None:
+            self._scale.origin = self.cam.center
 
 
 # ==================================================================== screens
 class GardenScreen(Screen):
     pass
+
+
+FLASH_ORDER = ('auto', 'on', 'off')
+FLASH_TIPS = {                      # mode -> (title, body, badge)
+    'auto': ('Flash: Auto', 'Light fires only when the leaf is too dark.', 'Auto'),
+    'on': ('Flash: On', 'Light fires with every photo.', 'On'),
+    'off': ('Flash: Off', 'No light. Use natural daylight.', 'Off'),
+}
+DARK_BRIGHTNESS = 70                # Auto flash fires below this (0-255)
 
 
 class ScanScreen(Screen):
@@ -458,6 +574,8 @@ class ScanScreen(Screen):
     lux_text = StringProperty('Natural Light: 780 Lux')       # hook up a sensor later
     stability_text = StringProperty('Stability: 96%')
     busy = BooleanProperty(False)
+    flash_mode = StringProperty('auto')      # 'auto' | 'on' | 'off'
+    macro = BooleanProperty(False)
 
     def on_leave(self, *a):
         self.ids.cam.stop()
@@ -471,15 +589,63 @@ class ScanScreen(Screen):
     def _tip(self, title, body, badge):
         self.tip_title, self.tip_body, self.badge = title, body, badge
 
+    # ---------------------------------------------------------- flash / macro
+    def cycle_flash(self):
+        """Tap the flash button: Auto -> On -> Off -> Auto."""
+        i = FLASH_ORDER.index(self.flash_mode)
+        self.flash_mode = FLASH_ORDER[(i + 1) % len(FLASH_ORDER)]
+        self._tip(*FLASH_TIPS[self.flash_mode])
+
+    def toggle_macro(self):
+        """Tap the macro button: closer 1.2x crop + close focus."""
+        self.macro = not self.macro
+        self.ids.cam.set_macro(self.macro)
+        if self.macro:
+            self._tip('Macro: On', 'Close-up mode. Hold 2-4 inches from the leaf.', 'Macro')
+        else:
+            self._tip('Macro: Off', 'Normal distance. Hold 4-6 inches from the plant.', 'Ready')
+
+    def _wants_flash(self, cam):
+        if self.flash_mode == 'on':
+            return True
+        if self.flash_mode == 'auto':
+            level = cam.brightness()
+            return level is not None and level < DARK_BRIGHTNESS
+        return False
+
+    def _screen_flash(self):
+        """No flash hardware (PC webcam): flash the camera box white instead."""
+        fx = self.ids.flash_fx
+        Animation.cancel_all(fx, 'opacity')
+        (Animation(opacity=.9, d=.08) + Animation(opacity=.9, d=.2)
+         + Animation(opacity=0, d=.3)).start(fx)
+
+    # ------------------------------------------------------------------ capture
     def capture(self):
         if self.busy:
             return
-        if not self.ids.cam.is_on:
+        cam = self.ids.cam
+        if not cam.is_on:
             self._tip('Camera is off', 'Tap the camera box to open it first.', 'Off')
             return
+        if self._wants_flash(cam):
+            self.busy = True
+            self._tip('Flash!', 'Hold still...', 'Busy')
+            lit = cam.set_torch(True)            # real flashlight on phones
+            if not lit:
+                self._screen_flash()             # PC webcam fallback
+            Clock.schedule_once(lambda dt: self._take(True), .5 if lit else .3)
+        else:
+            self._take(False)
+
+    def _take(self, flashed):
         app = App.get_running_app()
-        path = self.ids.cam.capture(app.scan_dir)
+        cam = self.ids.cam
+        path = cam.capture(app.scan_dir)
+        if flashed:
+            cam.set_torch(False)
         if not path:
+            self.busy = False
             self._tip('Camera not ready', 'Allow camera access, then try again.', 'Wait')
             return
         app.last_photo = path
@@ -578,6 +744,19 @@ class NoteDetailScreen(Screen):
     pass
 
 
+class SettingsScreen(Screen):
+    pass
+
+
+class WifiSetupPopup(ModalView):
+    """Bluetooth Wi-Fi setup. The .kv block reads these properties."""
+    status_text = StringProperty('Searching for ESP32')
+    busy = BooleanProperty(False)          # True while a BLE job is running
+    connected_ok = BooleanProperty(False)  # True once the board reports a link
+    show_password = BooleanProperty(False) # the eye toggle
+    device_hint = StringProperty('Power the ESP32 on and keep it near this device.')
+
+
 class WipScreen(Screen):
     """Placeholder page for controls that are not built yet."""
     feature = StringProperty('This feature')
@@ -606,6 +785,31 @@ class LeaforaApp(App):
     sensor_temp = NumericProperty(23)
     humidity = NumericProperty(62)
 
+    # Settings screen (the .kv reads these; change them from Python and the UI follows)
+    plot_name = StringProperty('Plot A \u2022 Sunny Balcony')
+    pref_watering = BooleanProperty(True)
+    pref_health = BooleanProperty(True)
+    checkin_time = StringProperty('8:00 AM')
+    quiet_hours = StringProperty('9:00 PM \u2013 7:00 AM')
+    appearance = StringProperty('Light')
+    units = StringProperty('\u00b0C \u00b7 Metric')
+    language = StringProperty('English')
+    # Connected garden device (fill from the ESP32 / backend later)
+    node_name = StringProperty('Plot A node')
+    node_synced = StringProperty('Last synced just now')
+    node_battery = NumericProperty(86)
+    node_wifi = StringProperty('Wi-Fi connected')
+    node_live = BooleanProperty(True)
+
+    # Wi-Fi setup over Bluetooth (Settings > Configure Wi-Fi)
+    wifi_setup_text = StringProperty('Tap Configure Wi-Fi to set up the ESP32')
+    wifi_setup_stage = StringProperty('idle')   # idle|searching|connecting|waiting|connecting_wifi|connected|failed
+    esp32_ip = StringProperty('')
+
+    # created in on_start (the BLE helper must exist after the app is running)
+    _ble = None
+    _wifi_popup = None
+
     @property
     def scan_dir(self):
         return os.path.join(self.user_data_dir, 'scans')
@@ -613,12 +817,41 @@ class LeaforaApp(App):
     def on_start(self):
         Window.softinput_mode = 'below_target'      # keyboard pushes the form up
         Window.bind(on_keyboard=self._on_key)
+        self._ble = ble_wifi.WifiConfigurator(self._on_status)
+        self.load_prefs()
         self.refresh_weather()
         Clock.schedule_interval(lambda dt: self.refresh_weather(), 15 * 60)   # every 15 min
         if dummy_sensors.USE_DUMMY_SENSORS:
             self._dummy_feed = dummy_sensors.DummySensorFeed()
             self.refresh_dummy_vitals(0)
             Clock.schedule_interval(self.refresh_dummy_vitals, dummy_sensors.DUMMY_INTERVAL_SECONDS)
+        else:
+            self.refresh_live_vitals()
+            Clock.schedule_interval(lambda dt: self.refresh_live_vitals(), 60)   # every minute
+
+    # ---------------------------------------------------------- saved settings
+    def _prefs_store(self):
+        from kivy.storage.jsonstore import JsonStore
+        return JsonStore(os.path.join(self.user_data_dir, 'prefs.json'))
+
+    def load_prefs(self):
+        """Restore the two reminder switches, then start saving them on every change."""
+        try:
+            store = self._prefs_store()
+            if store.exists('toggles'):
+                saved = store.get('toggles')
+                self.pref_watering = bool(saved.get('watering', True))
+                self.pref_health = bool(saved.get('health', True))
+        except Exception as exc:
+            print('PREFS LOAD ERROR:', exc)
+        self.bind(pref_watering=self.save_prefs, pref_health=self.save_prefs)
+
+    def save_prefs(self, *a):
+        try:
+            self._prefs_store().put('toggles', watering=self.pref_watering,
+                                    health=self.pref_health)
+        except Exception as exc:
+            print('PREFS SAVE ERROR:', exc)
 
     def refresh_dummy_vitals(self, dt):
         """Fill the Vitals card with simulated readings (see dummy_sensors.py)."""
@@ -626,6 +859,23 @@ class LeaforaApp(App):
         self.soil_moisture = reading['soil_moisture']
         self.sensor_temp = reading['temperature']
         self.humidity = reading['humidity']
+
+    def refresh_live_vitals(self):
+        """Ask the backend for the newest ESP32 reading and show it in the Vitals card."""
+        api_client.fetch_latest_sensor(self._vitals_ok, self._vitals_failed)
+
+    def _vitals_ok(self, data):
+        self.soil_moisture = data['soil_moisture']
+        self.sensor_temp = data['temperature']
+        self.humidity = data['humidity']
+        self.node_name = data['device_id']
+        self.node_live = True
+        self.node_synced = 'Last synced just now'
+
+    def _vitals_failed(self, msg):
+        print('VITALS ERROR:', msg)
+        self.node_live = False
+        self.node_synced = 'No reading yet' if msg == 'No reading yet' else 'Sensor node offline'
 
     def refresh_weather(self):
         api_client.fetch_weather(self._weather_ok, self._weather_failed)
@@ -661,9 +911,108 @@ class LeaforaApp(App):
         if self.root.has_screen(name):
             self.root.current = name
 
+    def sign_out(self):
+        """Sign out = close Leafora (desktop window or Android app)."""
+        self.stop()
+
     def show_wip(self, feature):
         self.root.get_screen('wip').feature = feature
         self.root.current = 'wip'
+
+    # ------------------------------------------------------- Wi-Fi setup (BLE)
+    def _local_ip(self):
+        """This laptop's LAN IP, the address the ESP32 has to post to."""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.5)
+            s.connect(('8.8.8.8', 80))          # no data is sent, only routing
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            return ''
+
+    def suggested_server_url(self):
+        """http://<laptop LAN IP>:<port of API_BASE_URL>"""
+        ip = self._local_ip()
+        port = '8000'
+        base = api_client.API_BASE_URL.rstrip('/')
+        if ':' in base.rsplit('/', 1)[-1]:
+            port = base.rsplit(':', 1)[-1]
+        if not ip or base.startswith('http://127.') or base.startswith('http://localhost'):
+            return base                    # backend is on this PC; keep as is
+        return 'http://' + ip + ':' + port
+
+    def open_wifi_setup(self):
+        ok, why = self._ble.available()
+        if not ok:
+            self.show_wip('Bluetooth Wi-Fi setup')
+            self.root.get_screen('wip').feature = why
+            return
+        popup = WifiSetupPopup()
+        popup.ids.server_in.text = self.suggested_server_url()
+        popup.bind(on_dismiss=self._wifi_closed)
+        self._wifi_popup = popup
+        popup.open()
+
+    def _wifi_closed(self, *a):
+        self._wifi_popup = None
+
+    # the popup calls these
+    def wifi_refresh_status(self, popup=None):
+        self._ble.refresh_status()
+
+    def wifi_forget(self, popup=None):
+        self.wifi_setup_stage = 'searching'
+        self._ble.forget()
+
+    def wifi_save(self, popup=None):
+        popup = popup or self._wifi_popup
+        if popup is None:
+            return
+        ssid = popup.ids.ssid_in.text.strip()
+        password = popup.ids.pass_in.text
+        server = popup.ids.server_in.text.strip()
+        if not ssid:
+            self.wifi_setup_stage = 'failed'
+            self.wifi_setup_text = 'Enter the Wi-Fi name (SSID) first.'
+            return
+        self.wifi_setup_stage = 'searching'
+        self._ble.configure(ssid, password, server)
+
+    STAGE_TEXT = {
+        'searching': 'Searching for ESP32',
+        'connecting': 'Connecting to ESP32',
+        'waiting': 'Waiting for Wi-Fi credentials',
+        'connecting_wifi': 'Connecting to Wi-Fi',
+        'connected': 'Wi-Fi Connected',
+        'failed': 'Connection Failed',
+        'ready': 'ESP32 ready for Wi-Fi details',
+    }
+
+    def _wifi_status(self, stage, message, ip):
+        """Called on the Kivy thread by ble_wifi whenever the board answers."""
+        self.wifi_setup_stage = stage
+        headline = self.STAGE_TEXT.get(stage, 'Waiting')
+        self.wifi_setup_text = headline if not message else headline + ' \u00b7 ' + message
+
+        if ip and ip != '-':
+            self.esp32_ip = ip
+        if stage == 'connected':
+            self.node_wifi = 'Wi-Fi connected'
+            self.node_live = True
+        elif stage in ('failed', 'ready'):
+            self.node_wifi = 'Wi-Fi not connected'
+            self.node_live = False
+
+        popup = self._wifi_popup
+        if popup is not None:
+            popup.status_text = self.wifi_setup_text
+            popup.busy = stage in ('searching', 'connecting', 'waiting', 'connecting_wifi')
+            popup.connected_ok = stage == 'connected'
+
+    def _on_status(self, stage, message, ip='-'):
+        self._wifi_status(stage, message, ip)
 
 
 if __name__ == '__main__':
