@@ -934,6 +934,8 @@ class LeaforaApp(App):
 
     def suggested_server_url(self):
         """http://<laptop LAN IP>:<port of API_BASE_URL>"""
+        if platform == 'android':
+            return api_client.API_BASE_URL
         ip = self._local_ip()
         port = '8000'
         base = api_client.API_BASE_URL.rstrip('/')
@@ -978,7 +980,16 @@ class LeaforaApp(App):
             self.wifi_setup_text = 'Enter the Wi-Fi name (SSID) first.'
             return
         self.wifi_setup_stage = 'searching'
-        self._ble.configure(ssid, password, server)
+        from urllib.parse import urlsplit
+        try:
+            parsed = urlsplit(server)
+            valid = parsed.scheme in ('http', 'https') and parsed.hostname and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and parsed.path in ('', '/')
+            if not valid: raise ValueError()
+        except ValueError:
+            self._wifi_status('failed', 'Enter the backend URL, including http:// and port.', '-')
+            return
+        api_client.API_BASE_URL = server.rstrip('/')
+        self._ble.configure(ssid, password, api_client.API_BASE_URL)
 
     STAGE_TEXT = {
         'searching': 'Searching for ESP32',

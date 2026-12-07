@@ -17,6 +17,7 @@ import socket
 import threading
 
 from kivy.clock import Clock
+from kivy.utils import platform
 
 
 def _lan_ip():
@@ -35,7 +36,7 @@ def _lan_ip():
 # LEAFORA_API_URL still wins when you set it; otherwise the backend is assumed to
 # run on this PC, at the address the phone would use to reach it.
 API_BASE_URL = os.environ.get("LEAFORA_API_URL") or \
-    ("http://%s:8000" % (_lan_ip() or '127.0.0.1'))
+    ("http://%s:8000" % (('192.168.18.9' if platform == 'android' else _lan_ip()) or '127.0.0.1'))
 SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30

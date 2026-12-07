@@ -76,8 +76,7 @@ class WifiConfigurator:
     def available(self):
         """(ok, message). Why BLE setup cannot run here, when it cannot."""
         if platform == 'android':
-            return False, ('Wi-Fi setup over Bluetooth needs the phone build with '
-                           'Bluetooth permissions. Use the laptop for now.')
+            return True, ''
         try:
             import bleak  # noqa: F401
         except Exception:
@@ -89,14 +88,42 @@ class WifiConfigurator:
         if self._busy:
             self._emit('failed', 'Already talking to the ESP32. Give it a moment.')
             return
+        if platform == 'android':
+            if any('\n' in v or '\r' in v for v in (ssid, password, server_url)):
+                self._emit('failed', 'Credentials cannot contain line breaks')
+                return
+            command = 'cmd=wifi\nssid=' + ssid + '\npass=' + password
+            if server_url:
+                command += '\nserver=' + server_url
+            self._android(command, True)
+            return
         self._busy = True
         self._run(self._do_configure(ssid, password, server_url))
 
     def refresh_status(self):
+        if platform == 'android':
+            self._android('cmd=status', False)
+            return
         self._run(self._do_status())
 
     def forget(self):
+        if platform == 'android':
+            self._android('cmd=forget', False)
+            return
         self._run(self._do_forget())
+
+    def _android(self, command, wait_wifi):
+        if self._busy:
+            return
+        self._busy = True
+        from ble_android import run
+        def finished():
+            self._busy = False
+        try:
+            run(command, wait_wifi, self._emit, finished)
+        except Exception as exc:
+            finished()
+            self._emit('failed', str(exc))
 
     # ------------------------------------------------------------ plumbing
     def _emit(self, stage, message, ip='-'):
