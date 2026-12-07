@@ -61,6 +61,13 @@ class Settings:
     # --- image input --------------------------------------------------------
     #: Must match training: 256x256 RGB.
     image_size: int = field(default_factory=lambda: int(os.getenv("IMAGE_SIZE", "256")))
+    #: How many crops of the uploaded photo are averaged into one answer.
+    #: 1 = plain centre view (the old behaviour). 5 = centre + left/right/top/bottom,
+    #: which keeps one badly framed real photo from deciding the answer alone.
+    #: Costs five forward passes per request instead of one, so it is tunable.
+    prediction_views: int = field(
+        default_factory=lambda: int(os.getenv("PREDICTION_VIEWS", "5"))
+    )
     #: Reject uploads above this size (bytes). 10 MiB by default.
     max_upload_bytes: int = field(
         default_factory=lambda: int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
@@ -68,7 +75,11 @@ class Settings:
     allowed_image_types: tuple[str, ...] = ("image/jpeg", "image/png", "image/webp")
 
     # --- sensors ------------------------------------------------------------
-    #: How many recent readings the development store keeps in memory.
+    #: SQLite file that keeps the sensor history across restarts.
+    sensor_db_path: Path = field(
+        default_factory=lambda: _env_path("SENSOR_DB_PATH", BACKEND_ROOT / "data" / "sensors.db")
+    )
+    #: How many recent readings the history keeps.
     sensor_history_limit: int = field(
         default_factory=lambda: int(os.getenv("SENSOR_HISTORY_LIMIT", "200"))
     )
@@ -119,6 +130,16 @@ class Settings:
     #: How strongly the prior pulls a class (0 = no effect).
     climate_strength: float = field(
         default_factory=lambda: float(os.getenv("CLIMATE_STRENGTH", "0.35"))
+    )
+
+    # --- API keys (values come from the environment only, never from code) --
+    #: Key the mobile app sends in the `X-API-Key` header.
+    api_key: str = field(default_factory=lambda: os.getenv("APP_API_KEY", "").strip())
+    #: Keys the ESP32 devices send in the `X-Device-Key` header (comma-separated).
+    device_api_keys: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            item.strip() for item in os.getenv("SENSOR_API_KEYS", "").split(",") if item.strip()
+        )
     )
 
     # --- server -------------------------------------------------------------

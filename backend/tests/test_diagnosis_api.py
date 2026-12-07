@@ -16,7 +16,7 @@ from app.main import create_app
 from app.schemas.sensor import SensorReading
 from app.services.prediction_service import PredictionService
 from app.services.sensor_service import SensorService
-from tests.conftest import StubModelService, make_image_bytes
+from tests.conftest import TEST_APP_KEY, StubModelService, make_image_bytes
 
 
 def build_client(winning_index: int = 1) -> TestClient:
@@ -24,7 +24,8 @@ def build_client(winning_index: int = 1) -> TestClient:
     application.state.model_service = StubModelService(winning_index=winning_index)
     application.state.prediction_service = PredictionService(application.state.model_service)
     application.state.sensor_service = SensorService(history_limit=5)
-    return TestClient(application)
+    application.state.app_api_key = TEST_APP_KEY
+    return TestClient(application, headers={"X-API-Key": TEST_APP_KEY})
 
 
 def post_diagnose(client: TestClient, answers: dict | None = None, payload: bytes | None = None):
@@ -129,10 +130,7 @@ def test_missing_image_is_400():
     with build_client() as client:
         response = client.post("/api/diagnose", data={"answers": "{}"})
     assert response.status_code == 400
-    assert response.json()["error"]["code"] == "BAD_REQUEST"
-
-
-def test_answers_that_are_not_json_are_400():
+    assert response.json()["error"]["code"] == "NO_IMAGE"
     with build_client() as client:
         response = client.post(
             "/api/diagnose",
@@ -198,7 +196,8 @@ def test_model_unavailable_is_503():
     application.state.model_service = stub
     application.state.prediction_service = PredictionService(stub)
     application.state.sensor_service = SensorService(history_limit=5)
-    with TestClient(application) as client:
+    application.state.app_api_key = TEST_APP_KEY
+    with TestClient(application, headers={"X-API-Key": TEST_APP_KEY}) as client:
         response = post_diagnose(client)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "MODEL_UNAVAILABLE"

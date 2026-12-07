@@ -72,12 +72,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Share of field/train used for fine-tuning (the rest of field/train is unused).",
     )
     parser.add_argument("--unfreeze-from", default=config.FINETUNE_UNFREEZE_FROM)
+    parser.add_argument(
+        "--no-augment",
+        action="store_true",
+        help="Train on untouched photos, the way stage 2 ran before image variation.",
+    )
+    parser.add_argument(
+        "--augment-scale",
+        type=float,
+        default=1.0,
+        help="Multiplies every variation strength (1.0 = training/augmentation.py defaults).",
+    )
     parser.add_argument("--no-export", action="store_true")
     args = parser.parse_args(argv)
 
     import numpy as np
     import tensorflow as tf
 
+    from training.augmentation import augment, describe
     from training.preprocessing import (
         field_class_names,
         load_datasets,
@@ -113,6 +125,23 @@ def main(argv: list[str] | None = None) -> int:
 
     field_train, kept, total = take_fraction(field_train_full, args.field_sample)
     log(f"Field fine-tune batches: {kept} of {total} ({args.field_sample:.0%} of field/train)")
+
+    # Vary the training batches only. `field_val` is never passed through here,
+    # so the accuracy measured below is still on untouched real photos.
+    if config.AUGMENT_ENABLED and not args.no_augment:
+        scale = args.augment_scale * config.AUGMENT_SCALE
+        strength = (
+            {key: value * scale for key, value in describe().items()} if scale != 1.0 else None
+        )
+        field_train = augment(
+            field_train, config.IMAGE_SIZE, strength=strength, seed=config.RANDOM_SEED
+        )
+        lab_train = augment(
+            lab_train, config.IMAGE_SIZE, strength=strength, seed=config.RANDOM_SEED
+        )
+        log(f"Image variation ON (scale {scale}): {describe(strength)}")
+    else:
+        log("Image variation OFF: training on untouched photos (the old behaviour)")
 
     model = tf.keras.models.load_model(args.base_model, compile=False)
     log(f"Loaded stage-1 model: {args.base_model}")
@@ -224,6 +253,19 @@ def main(argv: list[str] | None = None) -> int:
             "early_stopping": {"monitor": "val_loss", "patience": config.FINETUNE_PATIENCE},
             "unfreeze_from": args.unfreeze_from,
             "field_sample": args.field_sample,
+            "augmentation": {
+                "enabled": config.AUGMENT_ENABLED and not args.no_augment,
+                "scale": args.augment_scale * config.AUGMENT_SCALE,
+                "strength": describe(
+                    None
+                    if args.no_augment
+                    else {
+                        key: value * args.augment_scale * config.AUGMENT_SCALE
+                        for key, value in describe().items()
+                    }
+                ),
+                "applied_to": "train batches only; validation photos untouched",
+            },
             "field_train_batches_used": kept,
             "field_val_dir": str(config.FIELD_VAL_DIR),
             "field_accuracy_before": round(baseline_accuracy, 4),

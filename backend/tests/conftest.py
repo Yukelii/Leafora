@@ -21,6 +21,10 @@ from app.ml.inference import ModelService
 from app.services.prediction_service import PredictionService
 from app.services.sensor_service import SensorService
 
+#: Fake keys used only by the tests. The real keys come from the environment.
+TEST_APP_KEY = "test-app-key"
+TEST_DEVICE_KEY = "test-device-key"
+
 CLASS_NAMES = json.loads(
     (Path(__file__).resolve().parents[1] / "app" / "ml" / "class_names.json").read_text(
         encoding="utf-8"
@@ -61,11 +65,13 @@ class StubModelService(ModelService):
         probabilities = {name: 0.01 for name in self._class_names}
         winner = self._class_names[self._winning_index]
         probabilities[winner] = 1.0 - 0.01 * (len(self._class_names) - 1)
+        ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)[:3]
         return {
             "predicted_class": winner,
             "confidence": probabilities[winner],
             "model_version": self.model_version,
             "class_index": self._winning_index,
+            "top_3": [{"class_name": name, "confidence": prob} for name, prob in ranked],
             "all_probabilities": probabilities,
         }
 
@@ -92,12 +98,15 @@ def app():
     application.state.model_service = StubModelService()
     application.state.prediction_service = PredictionService(application.state.model_service)
     application.state.sensor_service = SensorService(history_limit=10)
+    application.state.app_api_key = TEST_APP_KEY
+    application.state.device_api_keys = (TEST_DEVICE_KEY,)
     return application
 
 
 @pytest.fixture
 def client(app) -> TestClient:
-    with TestClient(app) as test_client:
+    """Test client that sends both test keys, as the real app and ESP32 would."""
+    with TestClient(app, headers={"X-API-Key": TEST_APP_KEY, "X-Device-Key": TEST_DEVICE_KEY}) as test_client:
         yield test_client
 
 

@@ -12,10 +12,15 @@ import logging
 from enum import Enum
 from typing import Any, Optional, Type
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_diagnosis_engine, get_prediction_service, get_sensor_service
+from app.api.deps import (
+    get_diagnosis_engine,
+    get_prediction_service,
+    get_sensor_service,
+    require_app_key,
+)
 from app.api.errors import error_body
 from app.config import settings
 from app.decision.diagnosis import DiagnosisEngine
@@ -34,7 +39,7 @@ from app.services.sensor_service import SensorService
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["diagnosis"])
+router = APIRouter(tags=["diagnosis"], dependencies=[Depends(require_app_key)])
 
 #: The climate prior is built from the same settings the diagnosis engine uses.
 ENVIRONMENT_SETTINGS = EnvironmentSettings(
@@ -73,30 +78,6 @@ def collect_answers(**picked: Any) -> dict[str, str] | None:
             continue
         answers[key] = value.value if isinstance(value, Enum) else str(value)
     return answers or None
-
-
-def merge_answers(
-    json_answers: dict[str, str] | None,
-    form_answers: dict[str, str] | None,
-) -> dict[str, str] | None:
-    """Combine the JSON `answers` field with the form dropdowns (dropdowns win)."""
-    if not json_answers and not form_answers:
-        return None
-    merged: dict[str, str] = dict(json_answers or {})
-    merged.update(form_answers or {})
-    return merged or None
-
-def answers_from_form(form: Any) -> dict[str, str] | None:
-    """Read the per-question form fields into ``{question_key: option_key}``."""
-    if form is None:
-        return None
-    picked: dict[str, str] = {}
-    raw = form.model_dump(exclude_none=True) if hasattr(form, "model_dump") else dict(form)
-    for key, value in raw.items():
-        if value is None:
-            continue
-        picked[str(key)] = value.value if isinstance(value, Enum) else str(value)
-    return picked or None
 
 
 def merge_answers(
@@ -228,9 +209,12 @@ async def diagnose(
 ) -> JSONResponse:
     """Return one of three honest outcomes: confident, uncertain or disagree."""
     if image is None or not image.filename:
-        raise HTTPException(
+        return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No image file was provided. Send the file as field 'image'.",
+            content=error_body(
+                "NO_IMAGE",
+                "No image file was provided. Send the file as field 'image'.",
+            ),
         )
 
     content_type = (image.content_type or "").lower()
@@ -266,9 +250,9 @@ async def diagnose(
 
     payload = await image.read()
     if not payload:
-        raise HTTPException(
+        return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The uploaded image file is empty.",
+            content=error_body("EMPTY_IMAGE", "The uploaded image file is empty."),
         )
     if len(payload) > settings.max_upload_bytes:
         return JSONResponse(

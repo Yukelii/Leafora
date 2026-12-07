@@ -25,13 +25,24 @@ def test_predict_response_matches_schema_keys(client):
     body = client.post(
         "/api/predict", files={"image": ("leaf.png", make_image_bytes(fmt="PNG"), "image/png")}
     ).json()
-    assert set(body) == {"predicted_class", "confidence", "model_version", "timestamp"}
+    assert set(body) == {"predicted_class", "confidence", "calibrated", "top_3", "model_version", "timestamp"}
+
+
+def test_predict_returns_top_3_and_marks_uncalibrated(client):
+    body = client.post(
+        "/api/predict", files={"image": ("leaf.jpg", make_image_bytes(), "image/jpeg")}
+    ).json()
+    assert body["calibrated"] is False
+    assert len(body["top_3"]) == 3
+    assert body["top_3"][0]["class_name"] == body["predicted_class"]
+    confidences = [item["confidence"] for item in body["top_3"]]
+    assert confidences == sorted(confidences, reverse=True)
 
 
 def test_predict_missing_image_is_400(client):
     response = client.post("/api/predict")
     assert response.status_code == 400
-    assert response.json()["error"]["code"] in {"BAD_REQUEST", "INVALID_IMAGE"}
+    assert response.json()["error"]["code"] == "NO_IMAGE"
 
 
 def test_predict_empty_file_is_400(client):
@@ -39,7 +50,7 @@ def test_predict_empty_file_is_400(client):
         "/api/predict", files={"image": ("empty.jpg", b"", "image/jpeg")}
     )
     assert response.status_code == 400
-    assert response.json()["error"]["code"] == "BAD_REQUEST"
+    assert response.json()["error"]["code"] == "EMPTY_IMAGE"
 
 
 def test_predict_unsupported_type_is_415(client):
@@ -64,6 +75,15 @@ def test_predict_tiny_image_is_422(client):
     response = client.post(
         "/api/predict",
         files={"image": ("tiny.png", make_image_bytes(size=(8, 8), fmt="PNG"), "image/png")},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "INVALID_IMAGE"
+
+
+def test_predict_side_over_6000px_is_422(client):
+    response = client.post(
+        "/api/predict",
+        files={"image": ("wide.png", make_image_bytes(size=(6001, 32), fmt="PNG"), "image/png")},
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "INVALID_IMAGE"

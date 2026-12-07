@@ -14,7 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from app.ml.preprocessing import decode_and_prepare
+from app.ml.preprocessing import decode_and_prepare_views
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +72,16 @@ class ModelService:
         class_names_path: Path,
         model_version: str,
         image_size: int = 256,
+        prediction_views: int = 1,
     ) -> None:
         self.model_path = Path(model_path)
         self.class_names_path = Path(class_names_path)
         self.model_version = model_version
         self.image_size = image_size
+        #: 1 = plain centre view (exactly the old behaviour). 5 = centre plus four
+        #: flanking crops, averaged. Real photos are rarely framed like lab photos,
+        #: so several views keep one bad framing from deciding the answer.
+        self.prediction_views = max(1, int(prediction_views))
         self._model: Any | None = None
         self._class_names: list[str] = []
         self._load_error: str | None = None
@@ -137,12 +142,20 @@ class ModelService:
                 self._load_error or "The inference model is not available."
             )
 
-        batch = decode_and_prepare(image_bytes, image_size=self.image_size)
+        batch = decode_and_prepare_views(
+            image_bytes,
+            image_size=self.image_size,
+            views=self.prediction_views,
+        )
         try:
             import numpy as np
 
-            probabilities = self._model.predict(batch, verbose=0)[0]
-            probabilities = np.asarray(probabilities, dtype="float64").ravel()
+            # One forward pass for every view, then the mean. Averaging the
+            # probabilities (not the class labels) keeps a confident view and an
+            # unsure one from cancelling each other out.
+            raw = self._model.predict(batch, verbose=0)
+            probabilities = np.asarray(raw, dtype="float64").reshape(len(batch), -1).mean(axis=0)
+            probabilities = probabilities.ravel()
         except Exception as exc:  # noqa: BLE001 - surfaced as a 500/503 upstream
             raise InferenceError(f"Inference failed: {exc}") from exc
 
@@ -152,11 +165,16 @@ class ModelService:
             )
 
         index = int(probabilities.argmax())
+        top_indices = np.argsort(probabilities)[::-1][:3]
         return {
             "predicted_class": self._class_names[index],
             "confidence": float(probabilities[index]),
             "model_version": self.model_version,
             "class_index": index,
+            "top_3": [
+                {"class_name": self._class_names[i], "confidence": float(probabilities[i])}
+                for i in top_indices
+            ],
             "all_probabilities": {
                 name: float(prob) for name, prob in zip(self._class_names, probabilities)
             },

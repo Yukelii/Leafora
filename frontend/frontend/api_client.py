@@ -24,7 +24,11 @@ def _to_scan_result(raw):
     """Turn the backend's /api/predict reply into the {diagnosis, confidence} shape the screens use."""
     # e.g. "Tomato___Early_blight" -> "Early blight"
     name = str(raw.get("predicted_class", "Unknown")).split("___", 1)[-1].replace("_", " ")
-    return {"diagnosis": name, "confidence": raw.get("confidence")}
+    return {
+        "diagnosis": name,
+        "confidence": raw.get("confidence"),
+        "calibrated": bool(raw.get("calibrated", False)),
+    }
 
 
 def upload_scan(path, on_ok, on_err):
@@ -54,23 +58,22 @@ def upload_scan(path, on_ok, on_err):
 
 # ------------------------------------------------------------ live weather
 # Open-Meteo is free and needs no API key.
-# The location is approximate: it comes from the internet address (city level),
-# so no phone permission is needed.
+# The place is set by you (LEAFORA_LAT and LEAFORA_LON), so no location lookup is made.
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
-LOCATION_URL = "https://ipapi.co/json/"
+WEATHER_LAT = os.environ.get("LEAFORA_LAT")
+WEATHER_LON = os.environ.get("LEAFORA_LON")
 
 
 def fetch_weather(on_ok, on_err):
     """on_ok({'temp_c': float, 'code': int}) or on_err(str) on the Kivy main thread."""
     def work():
         try:
+            if not WEATHER_LAT or not WEATHER_LON:
+                raise RuntimeError("Weather place not set: set LEAFORA_LAT and LEAFORA_LON")
             import requests
-            loc = requests.get(LOCATION_URL, timeout=10)
-            loc.raise_for_status()
-            where = loc.json()
             resp = requests.get(
                 WEATHER_URL,
-                params={"latitude": where["latitude"], "longitude": where["longitude"],
+                params={"latitude": WEATHER_LAT, "longitude": WEATHER_LON,
                         "current": "temperature_2m,weather_code", "timezone": "auto"},
                 timeout=15,
             )
