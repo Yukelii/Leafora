@@ -6,6 +6,7 @@ pydantic>=2.7,<3.0
 python-multipart>=0.0.9
 pillow>=10.3
 numpy>=1.26,<3.0
+requests>=2.31,<3.0
 
 # ML runtime. TensorFlow ships as manylinux wheels for x86_64, which is what
 # Render (Docker) uses. Pinned to the version used for training.

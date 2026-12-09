@@ -63,3 +63,8 @@ datasets/
 tomato/
 .hormachuelos/
 tomato-leaf-disease-94-accuracy.ipynb
+
+# Training notebooks and archives
+kaggle/
+colab/
+*.tgz

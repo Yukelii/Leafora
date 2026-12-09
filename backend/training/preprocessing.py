@@ -110,11 +110,46 @@ def load_field_datasets(image_size: int, batch_size: int):
     return train_data.map(normalize), val_data.map(normalize)
 
 
-def field_class_names() -> list[str]:
-    """Class order of the field folders, in the order Keras will use it."""
+def load_field_val_dataset(image_size: int, batch_size: int, val_dir: Path | None = None):
+    """Build only the normalized val dataset from a scoring folder.
+
+    A scoring folder holds photos, not a train split: it is created purely to score a
+    model on photos nothing trained on. `load_field_datasets` insists on both `train/`
+    and `val/`, which made every such folder fail with
+    `No images found in directory .../_holdout/train`. This loader needs only `val/`.
+
+    ``val_dir`` defaults to the watch set for backwards compatibility. Pass the test
+    folder (``config.FIELD_TEST_DIR``) to score the honest held-out photos.
+    """
+    import tensorflow as tf
+
     from training import config
 
-    return discover_class_names(config.FIELD_TRAIN_DIR)
+    folder = val_dir if val_dir is not None else config.FIELD_VAL_DIR
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Scoring folder not found: {folder}")
+
+    val_data = tf.keras.utils.image_dataset_from_directory(
+        folder,
+        labels="inferred",
+        label_mode="categorical",
+        image_size=(image_size, image_size),
+        batch_size=batch_size,
+        shuffle=False,
+    )
+
+    normalize = lambda x, y: (x / 255.0, y)  # noqa: E731 - matches the notebook
+    return val_data.map(normalize)
+
+
+def field_class_names(val_dir: Path | None = None) -> list[str]:
+    """Class order of the field folders, in the order Keras will use it.
+
+    Pass `val_dir` to read the order from a scoring folder that has no train split.
+    """
+    from training import config
+
+    return discover_class_names(val_dir if val_dir is not None else config.FIELD_TRAIN_DIR)
 
 
 def take_fraction(dataset, fraction: float, minimum: int = 1):

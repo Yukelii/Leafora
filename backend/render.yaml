@@ -14,7 +14,7 @@ services:
       - key: CLASS_NAMES_PATH
         value: /app/app/ml/class_names.json
       - key: MODEL_VERSION
-        value: leafora-densenet121-v1
+        value: leafora-densenet121-joint-v2
       - key: LOG_LEVEL
         value: INFO
       - key: SENSOR_HISTORY_LIMIT

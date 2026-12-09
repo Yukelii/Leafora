@@ -16,11 +16,14 @@ This is an ADDITION, not the notebook. It is reported separately:
 
 What it does:
     1. load the exported stage-1 model (so stage 1 is never overwritten)
-    2. mix field photos (25%) with lab photos (75%) per batch, because 4 of the
-       10 classes have too few field photos to learn from alone
+    2. mix field photos with lab photos per batch (`FINETUNE_FIELD_SHARE`, default
+       0.5), because 4 of the 10 classes have too few field photos to learn from alone
     3. unfreeze DenseNet from `?conv5_block16` onward, keep BatchNorm frozen
     4. Adam at 1e-5, categorical crossentropy, early stopping patience 3
     5. save to models/exported/leafora_densenet121_field.keras
+       - unless `--keep-if-better` is passed and the run scores below its own starting
+         point: then it goes to models/exported/candidates/ and the model the app
+         loads is left alone. A run that collapses must not reach the phone photos.
     6. write training/results/finetune_metadata.json
 
 Nothing is claimed as measured until it runs. The accuracy it prints is real.
@@ -33,6 +36,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import tensorflow as tf
+
 from training import config
 
 
@@ -40,17 +45,32 @@ def log(message: str) -> None:
     print(f"[leafora-finetune] {message}", flush=True)
 
 
-def mix_datasets(lab_data, field_data):
-    """Interleave lab and field batches so every epoch sees both domains."""
-    import tensorflow as tf
+def mix_datasets(lab_data, field_data, field_share: float = 0.5):
+    """Interleave lab and field batches so every epoch sees both domains.
+
+    `field_share` is the share of the batches that come from real photos: 0.5 means
+    one lab batch then one field batch, 0.35 means two lab batches then one field
+    batch. It used to be fixed at one-of-each whatever the docstring said, which is
+    why a run that meant 25% field actually trained half on real photos - twice the
+    pull away from what stage 1 had learned, and it showed in the scores.
+    """
+    if not 0.0 < field_share <= 1.0:
+        raise ValueError(f"field_share must be in (0, 1], got {field_share}")
 
     lab_batches = iter(lab_data.repeat())
     field_batches = iter(field_data.repeat())
 
     def generator():
+        cycle: list[str] = []
         while True:
-            yield next(lab_batches)
-            yield next(field_batches)
+            if not cycle:
+                # A fixed 8-batch cycle = the same ratio every epoch, not a lucky
+                # average, and it lands within one step of any share between 0.1 and 1.0
+                # (smaller windows could only give 1/2 or 1/3, so 0.6 became 0.5).
+                window = 8
+                field_in_window = min(window, max(1, round(window * field_share)))
+                cycle = ["field"] * field_in_window + ["lab"] * (window - field_in_window)
+            yield next(field_batches) if cycle.pop(0) == "field" else next(lab_batches)
 
     return tf.data.Dataset.from_generator(
         generator,
@@ -73,6 +93,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--unfreeze-from", default=config.FINETUNE_UNFREEZE_FROM)
     parser.add_argument(
+        "--head-only",
+        action="store_true",
+        help=(
+            "Train the classification head only and leave the DenseNet backbone frozen. "
+            "The features stage 1 learned survive byte-for-byte, so this run cannot score "
+            "invented habits: it either helps a little or does nothing."
+        ),
+    )
+    parser.add_argument(
         "--no-augment",
         action="store_true",
         help="Train on untouched photos, the way stage 2 ran before image variation.",
@@ -84,10 +113,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Multiplies every variation strength (1.0 = training/augmentation.py defaults).",
     )
     parser.add_argument("--no-export", action="store_true")
+    parser.add_argument(
+        "--keep-if-better",
+        action="store_true",
+        help=(
+            "Export the fine-tuned model only when it beats the starting model on the "
+            "same field photos. When it does not, the result is written to "
+            "models/exported/candidates/ and the model the app loads is left untouched."
+        ),
+    )
     args = parser.parse_args(argv)
 
     import numpy as np
-    import tensorflow as tf
 
     from training.augmentation import augment, describe
     from training.preprocessing import (
@@ -161,10 +198,21 @@ def main(argv: list[str] | None = None) -> int:
     # BatchNorm with batches this small would move the running statistics and
     # damage what stage 1 learned.
     conv_base = model.layers[0]
-    conv_base.trainable = True
+    if args.head_only:
+        # The safe run: the backbone stays exactly as stage 1 left it and only the
+        # small classifier at the top learns. Two runs that unfroze 205 DenseNet
+        # layers both collapsed in the first epoch, so the backbone is where the
+        # damage happened. This option removes that risk entirely.
+        conv_base.trainable = False
+        log("Head-only run: the DenseNet backbone stays frozen, only the classifier learns")
+    else:
+        conv_base.trainable = True
     unfreezing = False
     trainable_count = 0
     for layer in conv_base.layers:
+        if args.head_only:
+            layer.trainable = False
+            continue
         if layer.name.startswith(args.unfreeze_from):
             unfreezing = True
         layer.trainable = unfreezing and not isinstance(
@@ -172,7 +220,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         if layer.trainable:
             trainable_count += 1
-    log(f"Unfroze {trainable_count} DenseNet layers from '{args.unfreeze_from}' onward")
+    if args.head_only:
+        # The head is the layers after the backbone; report what it contains so
+        # the log says what is actually being trained.
+        #
+        # BatchNorm in the head stays FROZEN even with --head-only. The measured
+        # collapse: a head-only run scored 50.77% and its exported model 17.7%, and
+        # putting those two BatchNorm layers' statistics back recovered 83.07% on
+        # the same photos. Only 604 backbone tensors were byte-identical, so the
+        # backbone was never the problem. Their running mean was rewritten 35-64%
+        # from phone photos, which shifted the Dense inputs. Nothing to gain by
+        # moving them.
+        trainable_count = 0
+        for layer in model.layers[1:]:
+            layer.trainable = not isinstance(layer, tf.keras.layers.BatchNormalization)
+            if layer.trainable and layer.weights:
+                trainable_count += 1
+        log("Head-only run: head BatchNorm kept frozen, its Dense layers learn")
+    log(f"Unfroze {trainable_count} " + ("head layers (backbone frozen)" if args.head_only else f"DenseNet layers from '{args.unfreeze_from}' onward"))
 
     model.compile(
         optimizer=tf.keras.optimizers.Adam(learning_rate=config.FINETUNE_LEARNING_RATE),
@@ -186,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     log(f"Fine-tuning up to {args.epochs} epochs (lr {config.FINETUNE_LEARNING_RATE}, patience {config.FINETUNE_PATIENCE})")
     started_at = datetime.now(timezone.utc)
     history = model.fit(
-        mix_datasets(lab_train, field_train),
+        mix_datasets(lab_train, field_train, config.FINETUNE_FIELD_SHARE),
         epochs=args.epochs,
         steps_per_epoch=len(field_train),
         validation_data=field_val,
@@ -229,9 +294,27 @@ def main(argv: list[str] | None = None) -> int:
         metrics["accuracy"] = metrics.pop("compile_metrics")
     log(f"Field validation metrics after fine-tuning: {metrics}")
 
+    # Set before the export decision below reads it.
+    final_accuracy = float(metrics.get("accuracy", float("nan")))
+
     if not args.no_export:
-        model.save(config.FINETUNED_MODEL_PATH)
-        log(f"Saved fine-tuned model -> {config.FINETUNED_MODEL_PATH}")
+        # The decision is made on the same photos as the baseline above, so "better"
+        # means better, not a different folder scoring differently.
+        improved = final_accuracy > baseline_accuracy
+        if args.keep_if_better and not improved:
+            destination = config.FINETUNE_CANDIDATE_PATH
+            log(
+                f"Not exported to {config.FINETUNED_MODEL_PATH.name}: "
+                f"{final_accuracy * 100:.2f}% is below the starting {baseline_accuracy * 100:.2f}%."
+            )
+            log("The model the app loads was left exactly as it was.")
+            log(f"This run is kept for reference at {destination}")
+        else:
+            destination = config.FINETUNED_MODEL_PATH
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        model.save(destination)
+        log(f"Saved fine-tuned model -> {destination}")
 
         metadata = {
             "model_version": f"{config.MODEL_VERSION}-field",
@@ -252,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
             "epochs_completed": epochs_completed,
             "early_stopping": {"monitor": "val_loss", "patience": config.FINETUNE_PATIENCE},
             "unfreeze_from": args.unfreeze_from,
+            "head_only": args.head_only,
+            "export_path": str(destination),
+            "exported_to_app_path": destination == config.FINETUNED_MODEL_PATH,
+            "field_share": config.FINETUNE_FIELD_SHARE,
             "field_sample": args.field_sample,
             "augmentation": {
                 "enabled": config.AUGMENT_ENABLED and not args.no_augment,
@@ -267,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
                 "applied_to": "train batches only; validation photos untouched",
             },
             "field_train_batches_used": kept,
+            "batch_size": config.BATCH_SIZE,
             "field_val_dir": str(config.FIELD_VAL_DIR),
             "field_accuracy_before": round(baseline_accuracy, 4),
             "field_accuracy_after": round(float(metrics.get("accuracy", float("nan"))), 4),
@@ -286,7 +374,6 @@ def main(argv: list[str] | None = None) -> int:
         metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         log(f"Saved metadata -> {metadata_path}")
 
-    final_accuracy = float(metrics.get("accuracy", float("nan")))
     log(f"FIELD ACCURACY BEFORE: {baseline_accuracy * 100:.2f}%")
     log(f"FIELD ACCURACY AFTER:  {final_accuracy * 100:.2f}%")
     log(f"CHANGE: {((final_accuracy - baseline_accuracy) * 100):+.2f} points")

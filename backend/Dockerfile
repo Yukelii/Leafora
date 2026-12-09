@@ -23,7 +23,7 @@ COPY models ./models
 # Defaults; Render overrides these with its own environment variables.
 ENV MODEL_PATH=/app/models/exported/leafora_densenet121_field.keras \
     CLASS_NAMES_PATH=/app/app/ml/class_names.json \
-    MODEL_VERSION=leafora-densenet121-field-v1
+    MODEL_VERSION=leafora-densenet121-joint-v2
 
 EXPOSE 8000
 

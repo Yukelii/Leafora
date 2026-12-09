@@ -56,7 +56,11 @@ class DiagnosisSettings:
     #: Below this top-1 probability the answer is reported as uncertain.
     min_confidence: float = 0.75
     #: Top-1 and top-2 closer than this means "cannot separate these two".
-    min_margin: float = 0.15
+    #: Kept at 0.00 because the field sweep showed the margin gate refuses nothing
+    #: that confidence does not already refuse. ``app.config`` is the source of
+    #: truth for the API; this default only matches it so a bare
+    #: ``DiagnosisSettings()`` measures the gate the app actually ships.
+    min_margin: float = 0.00
     #: How many ranked classes to return.
     top_k: int = 3
 

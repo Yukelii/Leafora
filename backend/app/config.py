@@ -48,8 +48,14 @@ def _default_model_path() -> Path:
 
 
 def _default_model_version() -> str:
-    """Keep the version string honest about which export is loaded."""
-    return "leafora-densenet121-field-v1" if FIELD_MODEL_PATH.is_file() else "leafora-densenet121-v1"
+    """Keep the version string honest about which export is loaded.
+
+    The served slot (`FIELD_MODEL_PATH`) holds the joint model v2 as of the
+    2026-12-09 swap; the v1 file is kept in `models/exported/previous/`.
+    Restoring that backup means copying it back over the served name (or
+    setting MODEL_VERSION explicitly in the environment).
+    """
+    return "leafora-densenet121-joint-v2" if FIELD_MODEL_PATH.is_file() else "leafora-densenet121-v1"
 
 
 @dataclass(frozen=True)
@@ -117,8 +123,11 @@ class Settings:
         default_factory=lambda: float(os.getenv("DIAGNOSIS_MIN_CONFIDENCE", "0.75"))
     )
     #: Top-1 and top-2 closer than this are not separated.
+    #: Measured on 933 field photos: 0.00 answers the same photos as 0.15 at the
+    #: same accuracy, so the margin gate no longer refuses anything. Confidence
+    #: (above) is doing the whole job. See training/results/decision_layer_sweep.json.
     diagnosis_min_margin: float = field(
-        default_factory=lambda: float(os.getenv("DIAGNOSIS_MIN_MARGIN", "0.15"))
+        default_factory=lambda: float(os.getenv("DIAGNOSIS_MIN_MARGIN", "0.00"))
     )
 
     # --- climate prior (sensor history) -------------------------------------
