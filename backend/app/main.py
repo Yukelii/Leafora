@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -55,6 +55,52 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     model_service.unload()
     logger.info("Leafora API stopped")
+
+
+def _install_security_schemes(app: FastAPI) -> None:
+    """Teach the docs page about the two header keys.
+
+    Both keys arrive as plain headers, so FastAPI publishes no security scheme
+    and Swagger UI renders no Authorize button: "Try it out" then sends nothing
+    and answers 401 with no way to fix it from the page. This adds the schemes
+    and marks every operation that really reads one of them.
+    """
+    default_openapi = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        schema = default_openapi()
+        schemes = schema.setdefault("components", {}).setdefault("securitySchemes", {})
+        schemes["AppKey"] = {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-API-Key",
+            "description": "Key the mobile app sends.",
+        }
+        schemes["DeviceKey"] = {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Device-Key",
+            "description": "Key an ESP32 device sends.",
+        }
+        for path_item in schema.get("paths", {}).values():
+            for operation in path_item.values():
+                if not isinstance(operation, dict):
+                    continue
+                names = {
+                    str(parameter.get("name", "")).lower()
+                    for parameter in operation.get("parameters", [])
+                    if isinstance(parameter, dict)
+                }
+                required = []
+                if "x-api-key" in names:
+                    required.append({"AppKey": []})
+                if "x-device-key" in names:
+                    required.append({"DeviceKey": []})
+                if required:
+                    operation["security"] = required
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def create_app() -> FastAPI:
@@ -108,6 +154,8 @@ def create_app() -> FastAPI:
     app.include_router(sensors.router, prefix="/api")
     # Browser page for the demo; not part of the API contract.
     app.include_router(pages_router)
+
+    _install_security_schemes(app)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:
