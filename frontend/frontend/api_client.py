@@ -20,6 +20,37 @@ from kivy.clock import Clock
 from kivy.utils import platform
 
 
+def _read_env_files():
+    """Load settings the app needs from a plain .env file.
+
+    Two places are tried, in order, and an already-set environment variable
+    always wins: backend/.env (the same file the server reads, so the app key
+    cannot drift out of sync) and a .env sitting next to this file. Without
+    this the app sent an empty X-API-Key and every protected call answered 401.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(os.path.dirname(os.path.dirname(here)), 'backend', '.env'),
+        os.path.join(here, '.env'),
+    ]
+    for path in candidates:
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line or line.startswith('#') or '=' not in line:
+                        continue
+                    name, value = line.split('=', 1)
+                    name = name.strip().lstrip('\ufeff')
+                    if name:
+                        os.environ.setdefault(name, value.strip().strip('"').strip("'"))
+        except OSError:
+            continue
+
+
+_read_env_files()
+
+
 def _lan_ip():
     """This machine's LAN address, so the app follows the laptop when its IP changes."""
     try:
@@ -45,16 +76,18 @@ TIMEOUT = 30
 def _app_key():
     """The key the backend wants in the X-API-Key header.
 
-    It comes from LEAFORA_API_KEY, or from the local app_key.txt next to this
-    file (that file is git-ignored, so the key is not published).
+    It comes from LEAFORA_API_KEY or APP_API_KEY (both in the environment or in
+    backend/.env), or from the local app_key.txt next to this file. Those files
+    are git-ignored, so the key is never published.
     """
-    key = os.environ.get("LEAFORA_API_KEY", "").strip()
+    key = (os.environ.get("LEAFORA_API_KEY", "").strip()
+           or os.environ.get("APP_API_KEY", "").strip())   # the server's own name
     if key:
         return key
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_key.txt"),
                   encoding="utf-8") as f:
-            return f.read().strip()
+            return f.read().strip().lstrip("\ufeff").strip()
     except OSError:
         return ""
 

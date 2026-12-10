@@ -7,7 +7,7 @@ from kivy.clock import Clock
 def run(command, wait_wifi, emit, finished):
     from android.permissions import request_permissions, check_permission
     from jnius import autoclass
-    from ble_wifi import BLOCK_END
+    from ble_wifi import BLOCK_END, RESULT_STAGES
 
     activity = autoclass(
         'org.kivy.android.PythonActivity'
@@ -64,7 +64,7 @@ def run(command, wait_wifi, emit, finished):
             bridge.send(command + BLOCK_END)
 
             deadline = time.monotonic() + (
-                40 if wait_wifi else 12
+                45 if wait_wifi else 12
             )
 
             step = 'Waiting for ESP32 response'
@@ -95,7 +95,10 @@ def run(command, wait_wifi, emit, finished):
                 if stage == 'failed':
                     return
 
-                if not wait_wifi or stage == 'connected':
+                # server_unreachable is a real ending too: the board joined the
+                # Wi-Fi but cannot reach the laptop. Ignoring it made a working
+                # join look like a dead ESP32.
+                if not wait_wifi or stage in RESULT_STAGES:
                     return
 
             emit('failed', 'ESP32 response timed out')

@@ -5,6 +5,7 @@ custom BLE service. This module finds it, sends the Wi-Fi name and password,
 and reports the stages the Settings screen shows:
 
     searching -> connecting -> waiting -> connecting_wifi -> connected
+                                                       -> server_unreachable
                                                        -> failed
 
 PROTOCOL (must match hardware/leafora_upload/leafora_upload.ino)
@@ -41,7 +42,13 @@ TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'   # board notifies here
 SCAN_SECONDS = 8.0
 CONNECT_TIMEOUT = 20.0
 CHUNK = 20                            # small writes keep every phone happy
-STATUS_WAIT = 25.0                    # how long to wait for the Wi-Fi result
+STATUS_WAIT = 40.0                    # how long to wait for the Wi-Fi result
+
+# Stages that end the wait. The board joins in ~20s, then spends a few seconds
+# checking the backend, so 40s covers a full attempt. 'server_unreachable' is a
+# real answer - the board joined the Wi-Fi but cannot see the laptop - and it
+# used to be ignored, which made the app report a timeout instead.
+RESULT_STAGES = ('connected', 'failed', 'server_unreachable', 'ready')
 
 # The board ends a message at a blank line. ble_android.py joins the command's
 # lines itself, so it adds this marker when it sends the block.
@@ -195,7 +202,7 @@ class WifiConfigurator:
                 done['fields'] = fields
                 self._emit(fields['stage'], fields.get('message', ''),
                            fields.get('ip', '-'))
-                if want_result and fields['stage'] in ('connected', 'failed'):
+                if want_result and fields['stage'] in RESULT_STAGES:
                     done['event'].set()
 
         await client.start_notify(TX_UUID, on_notify)
