@@ -135,10 +135,17 @@ First time only (optional):
 ```cpp
 #define WIFI_SSID     "YOUR_WIFI_NAME"
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define SENSOR_DEVICE_KEY "YOUR_DEVICE_KEY"
 ```
 
 No `secrets.h`? The board still builds and waits for the app to send Wi-Fi
 details over Bluetooth.
+
+`SENSOR_DEVICE_KEY` must be the same value as `SENSOR_API_KEYS` in
+`backend/.env`. Without it the backend answers **401 Unauthorized** and the
+reading is thrown away, so the board would look connected but send nothing.
+The Serial Monitor prints `Backend replied 401 - device key missing or wrong`
+when that happens.
 
 The backend address is now **saved in the board's flash** (Preferences) and
 can be changed from the app, so a new laptop IP no longer needs a new upload:

@@ -60,6 +60,12 @@
   #define WIFI_PASSWORD ""
 #endif
 
+// Device key the backend expects in the X-Device-Key header.
+// Set it in hardware/secrets.h so it never reaches GitHub.
+#ifndef SENSOR_DEVICE_KEY
+  #define SENSOR_DEVICE_KEY ""
+#endif
+
 // Backend address used when nothing has been saved yet. Saved in flash later,
 // so a new laptop IP only needs an edit in the app, not a new upload.
 const char* SERVER_URL_DEFAULT = "http://192.168.1.47:8000";
@@ -353,6 +359,11 @@ bool sendReading(float soil, float temp, float hum) {
   http.begin(url);
   http.setTimeout(10000);
   http.addHeader("Content-Type", "application/json");
+  if (strlen(SENSOR_DEVICE_KEY) > 0) {
+    http.addHeader("X-Device-Key", SENSOR_DEVICE_KEY);
+  } else {
+    Serial.println("WARNING: no SENSOR_DEVICE_KEY - the backend will refuse this reading.");
+  }
 
   Serial.print("POST ");
   Serial.println(url);
@@ -363,7 +374,9 @@ bool sendReading(float soil, float temp, float hum) {
     http.end();
     return true;
   }
-  if (code > 0) {
+  if (code == 401) {
+    Serial.println("Backend replied 401 - device key missing or wrong. Check SENSOR_DEVICE_KEY in secrets.h");
+  } else if (code > 0) {
     Serial.print("Backend replied HTTP ");
     Serial.println(code);
   } else {

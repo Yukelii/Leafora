@@ -42,6 +42,30 @@ LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30
 
 
+def _app_key():
+    """The key the backend wants in the X-API-Key header.
+
+    It comes from LEAFORA_API_KEY, or from the local app_key.txt next to this
+    file (that file is git-ignored, so the key is not published).
+    """
+    key = os.environ.get("LEAFORA_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_key.txt"),
+                  encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _api_headers():
+    """Headers for the backend calls that need an app key."""
+    key = _app_key()
+    return {"X-API-Key": key} if key else {}
+
+
+
 def _to_scan_result(raw):
     """Turn the backend's /api/predict reply into the {diagnosis, confidence} shape the screens use."""
     # e.g. "Tomato___Early_blight" -> "Early blight"
@@ -66,6 +90,7 @@ def upload_scan(path, on_ok, on_err):
                 resp = requests.post(
                     API_BASE_URL + SCAN_ENDPOINT,
                     files={"image": (os.path.basename(path), f, "image/jpeg")},
+                    headers=_api_headers(),
                     timeout=TIMEOUT,
                 )
             resp.raise_for_status()
@@ -82,8 +107,8 @@ def upload_scan(path, on_ok, on_err):
 # Open-Meteo is free and needs no API key.
 # The place is set by you (LEAFORA_LAT and LEAFORA_LON), so no location lookup is made.
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
-WEATHER_LAT = os.environ.get("LEAFORA_LAT")
-WEATHER_LON = os.environ.get("LEAFORA_LON")
+DEFAULT_LAT = "14.4297"      # Imus, Cavite
+DEFAULT_LON = "120.9367"
 
 
 def fetch_latest_sensor(on_ok, on_err):
@@ -97,7 +122,8 @@ def fetch_latest_sensor(on_ok, on_err):
     def work():
         try:
             import requests
-            resp = requests.get(API_BASE_URL + LATEST_SENSOR_ENDPOINT, timeout=10)
+            resp = requests.get(API_BASE_URL + LATEST_SENSOR_ENDPOINT,
+                                headers=_api_headers(), timeout=10)
             if resp.status_code == 404:
                 Clock.schedule_once(lambda dt: on_err("No reading yet"))
                 return

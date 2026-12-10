@@ -9,3 +9,7 @@
 
 #define WIFI_SSID     "your-wifi-name"
 #define WIFI_PASSWORD "your-wifi-password"
+
+// Device key the backend expects in the X-Device-Key header.
+// Use the same value as SENSOR_API_KEYS in backend/.env.
+#define SENSOR_DEVICE_KEY "your-device-key"

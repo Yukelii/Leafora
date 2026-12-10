@@ -29,6 +29,10 @@ build/
 hardware/secrets.h
 !hardware/secrets.example.h
 
+# App key the phone sends to the backend (example file is kept)
+frontend/frontend/app_key.txt
+!frontend/frontend/app_key.example.txt
+
 # Logs and temporary files
 *.log
 *.tmp

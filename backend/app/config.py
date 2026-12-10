@@ -1,7 +1,9 @@
 """Application configuration.
 
-All values can be overridden with environment variables (see `.env.example`).
-Nothing here holds a secret; the project has no secrets to hold.
+All values come from environment variables (see `.env.example`). The keys
+below are copied from a local `.env` file when one exists, in the project
+root or in `backend/`. That file is git-ignored, so the API keys are never
+in the code or in the repository.
 """
 
 from __future__ import annotations
@@ -12,6 +14,36 @@ from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 APP_ROOT = Path(__file__).resolve().parent
+
+
+def _load_dotenv() -> None:
+    """Copy KEY=VALUE lines from a local .env into the environment.
+
+    A variable already set in the real environment wins, so a shell can still
+    override the file. Missing files are fine - that is how a server with no
+    keys configured behaves.
+    """
+    for folder in (BACKEND_ROOT, BACKEND_ROOT.parent):
+        path = folder / ".env"
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            name = name.strip()
+            value = value.strip().strip('"').strip("'")
+            if name and name not in os.environ:
+                os.environ[name] = value
+        return
+
+
+_load_dotenv()
 
 
 def _env_path(name: str, default: Path) -> Path:
