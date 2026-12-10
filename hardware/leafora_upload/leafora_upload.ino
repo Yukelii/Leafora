@@ -401,9 +401,9 @@ bool sendReading(float soil, float temp, float hum) {
     Serial.print("Backend replied HTTP ");
     Serial.println(code);
   } else {
-    Serial.print("No answer (");
+    Serial.print("No answer from the server (");
     Serial.print(http.errorToString(code));
-    Serial.println(") backend off or address wrong");
+    Serial.println("). Is the backend running and the URL right?");
   }
   http.end();
   return false;
