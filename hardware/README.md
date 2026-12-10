@@ -193,6 +193,8 @@ Searching for ESP32 -> Connecting to ESP32 -> Waiting for Wi-Fi credentials
 | No Wi-Fi ever saved | the board stays advertised over Bluetooth and waits |
 | Router restarted | the board notices, retries every 30 seconds by itself |
 | Laptop IP changed | reopen the app; it fills in the new address, tap **Save & Connect** |
+| Phone hotspot | **Wi-Fi joined**, then **Wi-Fi Connected** once the backend address is right |
+| Right hotspot, wrong backend address | **Wi-Fi OK, server not reachable** plus the address it tried |
 
 **The Wi-Fi password never reaches the backend.** It only travels over the
 local Bluetooth link into the board's flash, and the sketch never prints it.
@@ -200,6 +202,63 @@ local Bluetooth link into the board's flash, and the sketch never prints it.
 > **Phone note:** this needs an APK built with Bluetooth permissions, which
 > this project does not have yet. On the phone the button says so instead of
 > failing quietly - use the laptop for Wi-Fi setup for now.
+
+---
+
+## Part 4c - Switching to a phone hotspot (for the presentation)
+
+A hotspot works, but the laptop changes address, so **two things** change, not
+one. The board joining the hotspot is only half of it.
+
+**1. Find the laptop's new address** (on the phone-hotspot network):
+
+```
+ipconfig
+```
+
+Read the IPv4 address of the Wi-Fi adapter. A phone hotspot is usually
+`172.20.10.x` (iPhone) or `192.168.43.x` (Android). The laptop must be on the
+hotspot and the backend running (`start_server.bat`) before you continue.
+
+**2. Allow port 8000 on Public networks.** Windows marks a hotspot as a
+*Public* network, and the existing firewall rule only covers *Private*.
+Open PowerShell **as Administrator** and run:
+
+```
+New-NetFirewallRule -DisplayName "Leafora Backend 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Any
+```
+
+`-Profile Any` covers Private **and** Public. This replaces the old rule
+rather than adding a second one - if it says the rule already exists, set it
+with: `Set-NetFirewallRule -DisplayName "Leafora Backend 8000" -Profile Any`.
+
+**3. In the app:** Settings > **Configure Wi-Fi**
+
+| Field | What to type |
+|---|---|
+| Wi-Fi name (SSID) | the hotspot name **exactly** - set a simple one like `LeaforaTest` |
+| Wi-Fi password | the hotspot password, at least 8 characters |
+| Backend address | `http://<laptop IPv4 from step 1>:8000` |
+
+Tap **Save & Connect**. The app remembers the name and address, so the next
+time you only change a field or two.
+
+**4. The board's answer tells you which half is wrong:**
+
+| Status in the app | Meaning | Fix |
+|---|---|---|
+| `Wi-Fi joined` then `Wi-Fi Connected` | both halves work | nothing - readings arrive within a minute |
+| `Connection Failed - Network name not found` | board cannot see the hotspot | same name, and 2.4 GHz hotspot only |
+| `Connection Failed - Wrong password` | password mismatch | retype it, tap **Show** to check |
+| `Wi-Fi OK, server not reachable` | hotspot fine, laptop unreachable | firewall rule from step 2, or a wrong IP |
+
+**5. Going back to home Wi-Fi** is the same steps with the home name,
+password, and the laptop's home address.
+
+> **Hotspot tips:** iPhone: Settings > Personal Hotspot > **Maximize
+> Compatibility ON** (that makes it 2.4 GHz). Android: Hotspot > **2.4 GHz**
+> band. Keep the hotspot screen open - some phones stop it when idle, and the
+> laptop may sleep too, which kills the backend.
 
 ---
 

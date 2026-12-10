@@ -7,6 +7,7 @@ from kivy.clock import Clock
 def run(command, wait_wifi, emit, finished):
     from android.permissions import request_permissions, check_permission
     from jnius import autoclass
+    from ble_wifi import BLOCK_END
 
     activity = autoclass(
         'org.kivy.android.PythonActivity'
@@ -58,7 +59,9 @@ def run(command, wait_wifi, emit, finished):
 
             step = 'Sending Wi-Fi configuration'
 
-            bridge.send(command + '\n\n')
+            # The board only acts on a command that ends with a blank line,
+            # and bridge.send() takes one line, so the marker is added here.
+            bridge.send(command + BLOCK_END)
 
             deadline = time.monotonic() + (
                 40 if wait_wifi else 12

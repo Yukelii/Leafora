@@ -754,7 +754,10 @@ class WifiSetupPopup(ModalView):
     busy = BooleanProperty(False)          # True while a BLE job is running
     connected_ok = BooleanProperty(False)  # True once the board reports a link
     show_password = BooleanProperty(False) # the eye toggle
-    device_hint = StringProperty('Power the ESP32 on and keep it near this device.')
+    device_hint = StringProperty(
+        'Power the ESP32 on and keep it near this device.\n'
+        'Switching to a phone hotspot? Type the hotspot name exactly, and the '
+        "laptop's new IP in Backend address.")
 
 
 class WipScreen(Screen):
@@ -809,6 +812,8 @@ class LeaforaApp(App):
     # created in on_start (the BLE helper must exist after the app is running)
     _ble = None
     _wifi_popup = None
+    remembered_ssid = StringProperty('')   # last Wi-Fi name sent, prefilled next time
+    remembered_server = StringProperty('') # last backend address that worked
 
     @property
     def scan_dir(self):
@@ -842,6 +847,12 @@ class LeaforaApp(App):
                 saved = store.get('toggles')
                 self.pref_watering = bool(saved.get('watering', True))
                 self.pref_health = bool(saved.get('health', True))
+            if store.exists('wifi_choice'):
+                saved = store.get('wifi_choice')
+                self.remembered_ssid = saved.get('ssid', '')
+                self.remembered_server = saved.get('server', '')
+                if self.remembered_server:
+                    api_client.API_BASE_URL = self.remembered_server
         except Exception as exc:
             print('PREFS LOAD ERROR:', exc)
         self.bind(pref_watering=self.save_prefs, pref_health=self.save_prefs)
@@ -935,7 +946,9 @@ class LeaforaApp(App):
     def suggested_server_url(self):
         """http://<laptop LAN IP>:<port of API_BASE_URL>"""
         if platform == 'android':
-            return api_client.API_BASE_URL
+            # The phone cannot see the laptop's address. Last one that worked,
+            # otherwise whatever API_BASE_URL holds.
+            return self.remembered_server or api_client.API_BASE_URL
         ip = self._local_ip()
         port = '8000'
         base = api_client.API_BASE_URL.rstrip('/')
@@ -953,9 +966,19 @@ class LeaforaApp(App):
             return
         popup = WifiSetupPopup()
         popup.ids.server_in.text = self.suggested_server_url()
+        popup.ids.ssid_in.text = self.remembered_ssid
         popup.bind(on_dismiss=self._wifi_closed)
         self._wifi_popup = popup
         popup.open()
+
+    def _save_wifi_choice(self, ssid, server):
+        """Remember the name and address, so switching Home <-> hotspot is a tap."""
+        self.remembered_ssid = ssid
+        self.remembered_server = server
+        try:
+            self._prefs_store().put('wifi_choice', ssid=ssid, server=server)
+        except Exception as exc:
+            print('PREFS SAVE ERROR:', exc)
 
     def _wifi_closed(self, *a):
         self._wifi_popup = None
@@ -989,6 +1012,7 @@ class LeaforaApp(App):
             self._wifi_status('failed', 'Enter the backend URL, including http:// and port.', '-')
             return
         api_client.API_BASE_URL = server.rstrip('/')
+        self._save_wifi_choice(ssid, api_client.API_BASE_URL)
         self._ble.configure(ssid, password, api_client.API_BASE_URL)
 
     STAGE_TEXT = {
@@ -996,6 +1020,8 @@ class LeaforaApp(App):
         'connecting': 'Connecting to ESP32',
         'waiting': 'Waiting for Wi-Fi credentials',
         'connecting_wifi': 'Connecting to Wi-Fi',
+        'wifi_joined': 'Wi-Fi joined',
+        'server_unreachable': 'Wi-Fi OK, server not reachable',
         'connected': 'Wi-Fi Connected',
         'failed': 'Connection Failed',
         'ready': 'ESP32 ready for Wi-Fi details',
@@ -1012,6 +1038,9 @@ class LeaforaApp(App):
         if stage == 'connected':
             self.node_wifi = 'Wi-Fi connected'
             self.node_live = True
+        elif stage == 'server_unreachable':
+            self.node_wifi = 'Wi-Fi OK, server not reachable'
+            self.node_live = False
         elif stage in ('failed', 'ready'):
             self.node_wifi = 'Wi-Fi not connected'
             self.node_live = False
@@ -1020,7 +1049,7 @@ class LeaforaApp(App):
         if popup is not None:
             popup.status_text = self.wifi_setup_text
             popup.busy = stage in ('searching', 'connecting', 'waiting', 'connecting_wifi')
-            popup.connected_ok = stage == 'connected'
+            popup.connected_ok = stage in ('connected', 'wifi_joined')
 
     def _on_status(self, stage, message, ip='-'):
         self._wifi_status(stage, message, ip)

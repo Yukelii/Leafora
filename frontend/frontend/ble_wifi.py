@@ -43,9 +43,18 @@ CONNECT_TIMEOUT = 20.0
 CHUNK = 20                            # small writes keep every phone happy
 STATUS_WAIT = 25.0                    # how long to wait for the Wi-Fi result
 
+# The board ends a message at a blank line. ble_android.py joins the command's
+# lines itself, so it adds this marker when it sends the block.
+BLOCK_END = '\n\n'
+
 
 def _status_line(text):
-    return text if text.endswith('\n\n') else text + '\n\n'
+    return text if text.endswith(BLOCK_END) else text + BLOCK_END
+
+
+def clean_server(url):
+    """Exactly what the board stores: no spaces, no trailing slash."""
+    return (url or '').strip().rstrip('/')
 
 
 def _parse(buffer):
@@ -93,8 +102,9 @@ class WifiConfigurator:
                 self._emit('failed', 'Credentials cannot contain line breaks')
                 return
             command = 'cmd=wifi\nssid=' + ssid + '\npass=' + password
-            if server_url:
-                command += '\nserver=' + server_url
+            server = clean_server(server_url)
+            if server:
+                command += '\nserver=' + server
             self._android(command, True)
             return
         self._busy = True
@@ -219,8 +229,9 @@ class WifiConfigurator:
         async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
             self._emit('waiting', 'Connected. Sending your Wi-Fi details...')
             block = 'cmd=wifi\nssid=' + ssid + '\npass=' + password
-            if server_url:
-                block += '\nserver=' + server_url
+            server = clean_server(server_url)
+            if server:
+                block += '\nserver=' + server
             await self._write_blocks(client, block)
 
             self._emit('connecting_wifi', 'ESP32 is joining your Wi-Fi...')

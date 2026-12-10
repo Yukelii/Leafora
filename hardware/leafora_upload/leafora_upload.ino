@@ -127,6 +127,44 @@ String valueOf(const String& line, const String& key) {
   return cleanValue(line.substring(key.length() + 1));
 }
 
+/** Drop a trailing "/" so "http://ip:8000/" and "http://ip:8000" behave the same. */
+String noTrailingSlash(String url) {
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  return url;
+}
+
+/**
+  Plain-words reason for a failed join, so the app can say more than "failed".
+  WL_NO_SSID_AVAIL almost always means a mistyped hotspot name or 5 GHz only.
+*/
+String wifiFailureReason() {
+  switch (WiFi.status()) {
+    case WL_NO_SSID_AVAIL:     return "Network name not found. Check the exact SSID (2.4 GHz only).";
+    case WL_CONNECT_FAILED:    return "Wrong password for that network.";
+    case WL_CONNECTION_LOST:   return "Connection lost while joining.";
+    case WL_DISCONNECTED:      return "Could not join. Check the name and password.";
+    default:                   return "Could not join. Check the name and password (2.4 GHz only).";
+  }
+}
+
+/**
+  Can this board actually reach the backend?
+  Any HTTP answer counts as reachable (404 included - it only means no reading
+  is stored yet), so a wrong laptop address really stands out.
+  Returns true when something answered.
+*/
+bool serverReachable() {
+  if (wifiState != WIFI_CONNECTED) return false;
+
+  HTTPClient http;
+  http.setTimeout(4000);
+  if (!http.begin(serverUrl + "/api/sensors/latest")) return false;
+
+  int code = http.GET();
+  http.end();
+  return code > 0;
+}
+
 // --------------------------------------------------
 // BLE -> APP MESSAGES
 //   stage=<token>\nmessage=<text>\nip=<ip or ->\n
@@ -144,8 +182,8 @@ void sendStatus(const String& stage, const String& message, const String& ip) {
   while (pos < payload.length()) {
     size_t len = payload.length() - pos;
     if (len > BLE_CHUNK) len = BLE_CHUNK;
-    std::string chunk = payload.substring(pos, pos + len).c_str();
-    txChar->setValue(String(chunk.c_str()));
+    String chunk = payload.substring(pos, pos + len);
+    txChar->setValue(chunk);
     txChar->notify();
     pos += len;
     delay(20);              // let the phone breathe between chunks
@@ -174,6 +212,7 @@ void loadConfig() {
     wifiSsid  = String(WIFI_SSID);
     wifiPass  = String(WIFI_PASSWORD);
   }
+  serverUrl = noTrailingSlash(serverUrl);
   if (serverUrl.length() == 0) serverUrl = SERVER_URL_DEFAULT;
 }
 
@@ -210,6 +249,8 @@ void startWifiConnect(bool fromUser) {
 
   Serial.print("Wi-Fi: trying SSID ");
   Serial.println(wifiSsid);        // name only - the password is never printed
+  Serial.print("Wi-Fi: backend ");
+  Serial.println(serverUrl);
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -220,7 +261,8 @@ void startWifiConnect(bool fromUser) {
   wifiState    = WIFI_CONNECTING;
   wifiDeadline = millis() + WIFI_TIMEOUT_MS;
 
-  if (fromUser) sendState("connecting_wifi", "Connecting to Wi-Fi...");
+  // The network name is safe to show and it makes a typo obvious at once.
+  if (fromUser) sendState("connecting_wifi", "Joining \"" + wifiSsid + "\"...");
 }
 
 /** Called every loop; moves the state machine along without blocking. */
@@ -230,15 +272,30 @@ void serviceWifi() {
       wifiState = WIFI_CONNECTED;
       Serial.print("Wi-Fi connected. ESP32 IP: ");
       Serial.println(WiFi.localIP());
-      sendState("connected", "Wi-Fi connected.");
+
+      // Say "joined" first, then test the backend: on a phone hotspot the Wi-Fi
+      // join can work perfectly while the laptop is at a new address.
+      sendState("wifi_joined", "Joined \"" + wifiSsid + "\". Checking the backend...");
+
+      if (serverReachable()) {
+        sendState("connected", "Wi-Fi connected. Backend reachable.");
+      } else {
+        Serial.println("Backend NOT reachable - check the Backend address in the app.");
+        sendState("server_unreachable",
+                  "Joined the Wi-Fi, but the backend at " + serverUrl +
+                  " did not answer. Put this laptop's current IP in Backend address.");
+      }
+
       lastSend = millis() - SEND_INTERVAL_MS;   // send a reading right away
       return;
     }
     if (millis() > wifiDeadline) {
       wifiState     = WIFI_FAILED;
       lastWifiRetry = millis();
-      Serial.println("Wi-Fi FAILED - wrong name/password, or a 5 GHz network.");
-      sendState("failed", "Wi-Fi failed. Check the name and password (2.4 GHz only).");
+      String reason = wifiFailureReason();
+      Serial.print("Wi-Fi FAILED: ");
+      Serial.println(reason);
+      sendState("failed", reason);
     }
     return;
   }
@@ -371,7 +428,7 @@ void handleCommand(const String& message) {
     }
     wifiSsid = ssid;                  // never printed
     wifiPass = pass;
-    if (server.length() > 0) serverUrl = server;
+    if (server.length() > 0) serverUrl = noTrailingSlash(server);
     saveConfig();
 
     Serial.print("New Wi-Fi name received: ");
