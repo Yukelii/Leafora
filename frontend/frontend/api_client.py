@@ -72,24 +72,42 @@ SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30
 
+# The key typed into Settings on this device (a phone build has no files to read).
+_TYPED_KEY = ""
+
 
 def _app_key():
     """The key the backend wants in the X-API-Key header.
 
     It comes from LEAFORA_API_KEY or APP_API_KEY (both in the environment or in
-    backend/.env), or from the local app_key.txt next to this file. Those files
-    are git-ignored, so the key is never published.
+    backend/.env), from the key typed into Settings (set_app_key), or from the
+    local app_key.txt next to this file. Those files are git-ignored, so the key
+    is never published.
     """
     key = (os.environ.get("LEAFORA_API_KEY", "").strip()
            or os.environ.get("APP_API_KEY", "").strip())   # the server's own name
     if key:
         return key
+    if _TYPED_KEY:
+        return _TYPED_KEY
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_key.txt"),
                   encoding="utf-8") as f:
             return f.read().strip().lstrip("\ufeff").strip()
     except OSError:
         return ""
+
+
+def set_app_key(key):
+    """Use the key entered in Settings when none is configured on this device.
+
+    A phone build ships no .env and no app_key.txt, so without this every
+    protected call answered 401 and the Vitals card kept its starting numbers.
+    An empty key clears it again.
+    """
+    global _TYPED_KEY
+    _TYPED_KEY = (key or "").strip().lstrip("\ufeff").strip()
+    return _TYPED_KEY
 
 
 def _api_headers():

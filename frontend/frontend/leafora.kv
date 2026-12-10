@@ -557,7 +557,7 @@
                                             size: dp(40), dp(40)
                                             pos_hint: {'center_x': .5}
                                         H2:
-                                            text: '%d%%' % app.soil_moisture
+                                            text: ('%d%%' % app.soil_moisture) if app.soil_moisture >= 0 else '--'
                                             halign: 'center'
                                         Sm:
                                             text: 'Moisture'
@@ -569,14 +569,14 @@
                                             size: dp(40), dp(40)
                                             pos_hint: {'center_x': .5}
                                         H2:
-                                            text: '%d\u00b0C' % app.sensor_temp
+                                            text: ('%d\u00b0C' % app.sensor_temp) if app.sensor_temp > -90 else '--'
                                             halign: 'center'
                                         Sm:
-                                            text: '%d%% Hum' % app.humidity
+                                            text: ('%d%% Hum' % app.humidity) if app.humidity >= 0 else '-- Hum'
                                             halign: 'center'
                             Bar:
                                 height: dp(14)
-                                value: app.soil_moisture / 100.
+                                value: (app.soil_moisture / 100.) if app.soil_moisture >= 0 else 0
                                 fill: DARK
                                 track: 0.83, 0.94, 0.88, 1
                     Card:
@@ -2601,6 +2601,37 @@
                 TextInput:
                     id: server_in
                     hint_text: 'http://192.168.1.10:8000'
+                    multiline: False
+                    size_hint_y: None
+                    height: dp(46)
+                    font_size: sp(15)
+                    padding: dp(10), dp(13)
+                    background_normal: ''
+                    background_active: ''
+                    background_color: 0, 0, 0, 0
+                    foreground_color: DARK
+                    cursor_color: DARK
+                    hint_text_color: MUTED
+
+            # ---- app key (a phone build has no app_key.txt to read)
+            Row:
+                padding: dp(4), 0
+                H2:
+                    text: 'App key'
+                    font_size: sp(15)
+                LinkLabel:
+                    text: 'Hide' if root.show_password else 'Show'
+                    size_hint_x: None
+                    width: dp(52)
+                    on_release: root.show_password = not root.show_password
+            Card:
+                bg_color: (.985, .965, .93, 1)
+                radius: dp(18)
+                padding: dp(4)
+                TextInput:
+                    id: key_in
+                    password: not root.show_password
+                    hint_text: 'APP_API_KEY from backend/.env'
                     multiline: False
                     size_hint_y: None
                     height: dp(46)

@@ -189,6 +189,13 @@ void sendStatus(const String& stage, const String& message, const String& ip) {
 
   if (txChar == nullptr || !bleClientUp) return;
 
+  writeStatus(payload);
+}
+
+/** Push one payload to the phone in pieces the phone can always receive. */
+void writeStatus(const String& payload) {
+  if (txChar == nullptr || !bleClientUp) return;
+
   size_t pos = 0;
   while (pos < payload.length()) {
     size_t len = payload.length() - pos;
@@ -199,6 +206,11 @@ void sendStatus(const String& stage, const String& message, const String& ip) {
     pos += len;
     delay(20);              // let the phone breathe between chunks
   }
+}
+
+/** Send the saved status again, for a phone that reconnected after the answer. */
+void replayLastStatus() {
+  if (lastStatus.length() > 0) writeStatus(lastStatus);
 }
 
 /** Short status line; the IP is only reported once Wi-Fi is really up. */
@@ -263,14 +275,18 @@ void startWifiConnect(bool fromUser) {
   Serial.print("Wi-Fi: backend ");
   Serial.println(serverUrl);
 
+  // Set the state BEFORE dropping the old connection. WiFi.disconnect() runs
+  // below, and the loop's lost-connection check would otherwise see the drop
+  // while the old state still says CONNECTED - it then reported "failed"
+  // mid-attempt, and the app hangs up on "failed" before the real answer.
+  wifiState    = WIFI_CONNECTING;
+  wifiDeadline = millis() + WIFI_TIMEOUT_MS;
+
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(true);
   delay(100);
   WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
-
-  wifiState    = WIFI_CONNECTING;
-  wifiDeadline = millis() + WIFI_TIMEOUT_MS;
 
   // The network name is safe to show and it makes a typo obvious at once.
   if (fromUser) sendState("connecting_wifi", "Joining \"" + wifiSsid + "\"...");
@@ -469,6 +485,9 @@ class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* server) override {
     bleClientUp = true;
     Serial.println("BLE: app connected.");
+    // The app may have missed the answer (it hung up, or the join finished
+    // while nobody was connected). Replay the last status so it is not lost.
+    replayLastStatus();
   }
   void onDisconnect(BLEServer* server) override {
     bleClientUp = false;

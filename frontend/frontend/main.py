@@ -783,10 +783,12 @@ class LeaforaApp(App):
     weather_temp = StringProperty('--')
     weather_desc = StringProperty('Checking weather...')
     weather_tag = StringProperty('...')
-    # Vitals card (your IoT/Flask side can set these; the UI updates by itself)
-    soil_moisture = NumericProperty(68)
-    sensor_temp = NumericProperty(23)
-    humidity = NumericProperty(62)
+    # Vitals card. The starting numbers are shown as '--', not a made-up reading:
+    # a failed fetch used to leave 68 / 23 / 62 on screen, which looked like live
+    # data and hid a 401. Set from the backend in _vitals_ok.
+    soil_moisture = NumericProperty(-1)     # -1 = nothing received yet
+    sensor_temp = NumericProperty(-99)
+    humidity = NumericProperty(-1)
 
     # Settings screen (the .kv reads these; change them from Python and the UI follows)
     plot_name = StringProperty('Plot A \u2022 Sunny Balcony')
@@ -814,6 +816,7 @@ class LeaforaApp(App):
     _wifi_popup = None
     remembered_ssid = StringProperty('')   # last Wi-Fi name sent, prefilled next time
     remembered_server = StringProperty('') # last backend address that worked
+    api_key = StringProperty('')      # app key for the backend; saves typing it in Settings
 
     @property
     def scan_dir(self):
@@ -851,8 +854,11 @@ class LeaforaApp(App):
                 saved = store.get('wifi_choice')
                 self.remembered_ssid = saved.get('ssid', '')
                 self.remembered_server = saved.get('server', '')
+                self.api_key = saved.get('api_key', '')
                 if self.remembered_server:
                     api_client.API_BASE_URL = self.remembered_server
+                if self.api_key:
+                    api_client.set_app_key(self.api_key)
         except Exception as exc:
             print('PREFS LOAD ERROR:', exc)
         self.bind(pref_watering=self.save_prefs, pref_health=self.save_prefs)
@@ -967,16 +973,20 @@ class LeaforaApp(App):
         popup = WifiSetupPopup()
         popup.ids.server_in.text = self.suggested_server_url()
         popup.ids.ssid_in.text = self.remembered_ssid
+        popup.ids.key_in.text = self.api_key
         popup.bind(on_dismiss=self._wifi_closed)
         self._wifi_popup = popup
         popup.open()
 
-    def _save_wifi_choice(self, ssid, server):
-        """Remember the name and address, so switching Home <-> hotspot is a tap."""
+    def _save_wifi_choice(self, ssid, server, api_key=''):
+        """Remember the name, address and app key, so switching Home <-> hotspot is a tap."""
         self.remembered_ssid = ssid
         self.remembered_server = server
+        self.api_key = api_key
+        if api_key:
+            api_client.set_app_key(api_key)
         try:
-            self._prefs_store().put('wifi_choice', ssid=ssid, server=server)
+            self._prefs_store().put('wifi_choice', ssid=ssid, server=server, api_key=api_key)
         except Exception as exc:
             print('PREFS SAVE ERROR:', exc)
 
@@ -1012,8 +1022,13 @@ class LeaforaApp(App):
             self._wifi_status('failed', 'Enter the backend URL, including http:// and port.', '-')
             return
         api_client.API_BASE_URL = server.rstrip('/')
-        self._save_wifi_choice(ssid, api_client.API_BASE_URL)
-        self._ble.configure(ssid, password, api_client.API_BASE_URL)
+        key = popup.ids.key_in.text.strip()
+        self._save_wifi_choice(ssid, api_client.API_BASE_URL, key)
+        self._ble.configure(ssid, password, api_client.API_BASE_URL, key)
+        # If the key was typed and the backend is reachable from here, prove it at
+        # once: a wrong key would leave the Vitals card on its starting numbers.
+        if key and platform != 'android':
+            Clock.schedule_once(lambda dt: self.refresh_live_vitals(), 0.5)
 
     STAGE_TEXT = {
         'searching': 'Searching for ESP32',

@@ -105,7 +105,7 @@ class WifiConfigurator:
             return False, 'Bluetooth library missing on this PC. Run: pip install bleak'
         return True, ''
 
-    def configure(self, ssid, password, server_url=''):
+    def configure(self, ssid, password, server_url='', api_key=''):
         """Scan, connect, send the details, and follow the board's status."""
         if self._busy:
             self._emit('failed', 'Already talking to the ESP32. Give it a moment.')
@@ -118,6 +118,10 @@ class WifiConfigurator:
             server = clean_server(server_url)
             if server:
                 command += '\nserver=' + server
+            # The app key travels with the command only so the board can tell the
+            # app it may open the address with it. The board never stores it.
+            if api_key and '\n' not in api_key and '\r' not in api_key:
+                command += '\nkey=' + api_key
             self._android(command, True)
             return
         self._busy = True
