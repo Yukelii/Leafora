@@ -65,11 +65,17 @@ def clean_server(url):
 
 
 def _parse(buffer):
-    """Turn one accumulated notification into {'stage':..,'message':..,'ip':..}."""
-    if not buffer.endswith('\n'):
+    """Turn one accumulated notification into {'stage':..,'message':..,'ip':..}.
+
+    The board ends every reply with a blank line ("\\n\\n"). Waiting for that
+    marker matters because the reply travels in small chunks: a chunk boundary
+    also lands right after a "\\n", so treating a single newline as the end
+    handed the app a half message with no stage in it.
+    """
+    if '\n\n' not in buffer:
         return None
     fields = {}
-    for line in buffer.split('\n'):
+    for line in buffer.split('\n\n')[0].split('\n'):
         if '=' in line:
             key, value = line.split('=', 1)
             fields[key.strip()] = value.strip()

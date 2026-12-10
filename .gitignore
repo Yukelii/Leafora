@@ -27,6 +27,7 @@ build/
 
 # Device secrets: your Wi-Fi name and password (the example is kept)
 hardware/secrets.h
+hardware/leafora_upload/secrets.h
 !hardware/secrets.example.h
 
 # App key the phone sends to the backend (example file is kept)

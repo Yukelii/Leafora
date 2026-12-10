@@ -129,14 +129,21 @@ talks to it.
 
 First time only (optional):
 
-1. Copy `hardware/secrets.example.h` to `hardware/secrets.h`
-2. Open `hardware/secrets.h` and type your real values:
+1. Copy `hardware/secrets.example.h` to **`hardware/leafora_upload/secrets.h`**
+2. Open that file and type your real values:
 
 ```cpp
 #define WIFI_SSID     "YOUR_WIFI_NAME"
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 #define SENSOR_DEVICE_KEY "YOUR_DEVICE_KEY"
 ```
+
+**The copy must sit inside `hardware/leafora_upload/`, next to
+`leafora_upload.ino`.** Arduino only searches the sketch's own folder for
+`#include "secrets.h"`. If the file is one folder up, the sketch still
+compiles -- but every value falls back to empty, and the board prints
+`WARNING: no SENSOR_DEVICE_KEY` while the backend answers **401**.
+Both copies stay out of GitHub (see `.gitignore`).
 
 No `secrets.h`? The board still builds and waits for the app to send Wi-Fi
 details over Bluetooth.

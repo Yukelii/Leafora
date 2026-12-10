@@ -27,6 +27,6 @@ public class BleBridge {
  },BluetoothDevice.TRANSPORT_LE);
  if(!ready.await(20,TimeUnit.SECONDS)||!ok)throw new Exception("BLE service or notifications unavailable");
  }
- synchronized void receive(byte[] b){buffer+=new String(b,StandardCharsets.UTF_8);int i;while((i=buffer.indexOf("\nip="))>=0){int end=buffer.indexOf('\n',i+4);if(end<0)break;events.offer(buffer.substring(0,end+1));buffer=buffer.substring(end+1);}}
+ synchronized void receive(byte[] b){buffer+=new String(b,StandardCharsets.UTF_8);while(true){int blank=buffer.indexOf("\n\n");if(blank>=0){events.offer(buffer.substring(0,blank+1));buffer=buffer.substring(blank+2);continue;}int i=buffer.indexOf("\nip=");if(i>=0){int end=buffer.indexOf('\n',i+4);if(end<0)break;events.offer(buffer.substring(0,end+1));buffer=buffer.substring(end+1);continue;}break;}}
  public void send(String text) throws Exception {byte[] b=text.getBytes(StandardCharsets.UTF_8);for(int i=0;i<b.length;i+=20){written=new CountDownLatch(1);writeOk=false;rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);rx.setValue(java.util.Arrays.copyOfRange(b,i,Math.min(i+20,b.length)));if(!g.writeCharacteristic(rx)||!written.await(8,TimeUnit.SECONDS)||!writeOk)throw new Exception("BLE write failed");}}
 }

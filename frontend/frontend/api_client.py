@@ -143,6 +143,12 @@ WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 DEFAULT_LAT = "14.4297"      # Imus, Cavite
 DEFAULT_LON = "120.9367"
 
+# The two names fetch_weather() actually uses. They fall back to the defaults
+# above so the card works with no setup, and can be overridden from the
+# environment (LEAFORA_LAT / LEAFORA_LON) without editing this file.
+WEATHER_LAT = os.environ.get("LEAFORA_LAT", DEFAULT_LAT)
+WEATHER_LON = os.environ.get("LEAFORA_LON", DEFAULT_LON)
+
 
 def fetch_latest_sensor(on_ok, on_err):
     """Read the newest ESP32 reading from the backend.

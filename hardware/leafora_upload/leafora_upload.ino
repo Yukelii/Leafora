@@ -40,17 +40,19 @@
 #include <BLE2902.h>
 
 // ---------------- FIRST-RUN DEFAULTS ----------------
-// Wi-Fi name/password from hardware/secrets.h (git ignores that file).
+// Wi-Fi name/password and the device key from a git-ignored secrets.h.
 // Optional: if it is missing the board still builds and waits for the app.
-#if __has_include("../../secrets.h")
-  #include "../../secrets.h"
-  #define HAVE_DEFAULT_WIFI 1
-#elif __has_include("secrets.h")
+// The copy the Arduino IDE can actually see sits in this sketch folder, next to
+// the .ino. The one in ../ (hardware/) is honoured too, if you keep only that.
+#if __has_include("secrets.h")
   #include "secrets.h"
+  #define HAVE_DEFAULT_WIFI 1
+#elif __has_include("../secrets.h")
+  #include "../secrets.h"
   #define HAVE_DEFAULT_WIFI 1
 #else
   #define HAVE_DEFAULT_WIFI 0
-  #warning "No hardware/secrets.h - the board will wait for the app to send Wi-Fi details."
+  #warning "No secrets.h in the sketch folder - the board will wait for the app to send Wi-Fi details and will send no device key."
 #endif
 
 #ifndef WIFI_SSID
@@ -93,7 +95,10 @@ const unsigned long WIFI_RETRY_MS      = 30000;   // wait between retries
 #define SERVICE_UUID       "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 #define RX_CHAR_UUID       "6e400002-b5a3-f393-e0a9-e50e24dcca9e"   // app -> board
 #define TX_CHAR_UUID       "6e400003-b5a3-f393-e0a9-e50e24dcca9e"   // board -> app
-#define BLE_CHUNK          100          // biggest notification we send (bytes)
+#define BLE_CHUNK           20          // biggest notification we send (bytes)
+// 20 is the safe default: a phone that never asks for a bigger packet stays at
+// the BLE default MTU of 23 bytes, so anything larger arrives cut in half and
+// the app never sees the end of a message.
 
 // ---------------- STATE ----------------
 Preferences prefs;
@@ -179,7 +184,7 @@ bool serverReachable() {
 // --------------------------------------------------
 
 void sendStatus(const String& stage, const String& message, const String& ip) {
-  String payload = "stage=" + stage + "\nmessage=" + message + "\nip=" + ip + "\n";
+  String payload = "stage=" + stage + "\nmessage=" + message + "\nip=" + ip + "\n\n";
   lastStatus = payload;
 
   if (txChar == nullptr || !bleClientUp) return;
