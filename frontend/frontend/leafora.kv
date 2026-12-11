@@ -2484,7 +2484,7 @@
 # ============================================================ work in progress
 <WifiSetupPopup>:
     size_hint: .92, None
-    height: dp(560)
+    height: min(dp(560), app.root.height * .92)
     auto_dismiss: False
     background: ''
     background_color: .09, .16, .12, .45
@@ -2492,27 +2492,11 @@
         orientation: 'vertical'
         padding: dp(16), dp(4)
         spacing: 0
-        Card:
-            bg_color: MINT_L
-            edge_color: DARK
-            radius: dp(30)
-            padding: dp(18)
-            spacing: dp(12)
-
-            Row:
-                H2:
-                    text: 'Configure Wi-Fi'
-                    font_size: sp(22)
-                    size_hint_x: 1
-                LinkLabel:
-                    text: 'Close'
-                    on_release: root.dismiss()
-
-            Sm:
-                text: root.device_hint
-
-            # ---- status indicator
+        ScrollView:
+            bar_width: 0
+            do_scroll_x: False
             Card:
+<<<<<<< HEAD
                 fixed_height: dp(38)
                 bg_color: (.81, .91, .86, 1) if root.connected_ok else (.985, .965, .93, 1)
                 radius: dp(19)
@@ -2653,33 +2637,190 @@
                 text: 'Sending...' if root.busy else 'Save & Connect'
                 icon: 'set_tune'
                 bg_color: MINT
+=======
+                bg_color: MINT_L
+>>>>>>> 4ae373150568aed2c9e33df9e57e7a257f620a1b
                 edge_color: DARK
-                height: dp(46)
-                font_size: sp(16)
-                disabled: root.busy
-                on_release: app.wifi_save(root)
+                radius: dp(30)
+                padding: dp(18)
+                spacing: dp(12)
 
-            Row:
-                height: dp(34)
-                spacing: dp(10)
+                Row:
+                    H2:
+                        text: 'Configure Wi-Fi'
+                        font_size: sp(22)
+                        size_hint_x: 1
+                    LinkLabel:
+                        text: 'Close'
+                        on_release: root.dismiss()
+
+                Sm:
+                    text: root.device_hint
+
+                # ---- status indicator
+                Card:
+                    fixed_height: dp(38)
+                    bg_color: (.81, .91, .86, 1) if root.connected_ok else (.985, .965, .93, 1)
+                    radius: dp(19)
+                    padding: dp(14), 0
+                    BoxLayout:
+                        spacing: dp(8)
+                        Icon:
+                            name: 'set_wifi'
+                            size: dp(20), dp(20)
+                            pos_hint: {'center_y': .5}
+                        Txt:
+                            text: root.status_text
+                            font_size: sp(14.5)
+                            bold: root.connected_ok
+                            pos_hint: {'center_y': .5}
+
+                # ---- Wi-Fi name
+                Row:
+                    padding: dp(4), 0
+                    H2:
+                        text: 'Wi-Fi name (SSID)'
+                        font_size: sp(15)
+                Card:
+                    bg_color: (.985, .965, .93, 1)
+                    radius: dp(18)
+                    padding: dp(4)
+                    TextInput:
+                        id: ssid_in
+                        hint_text: 'e.g. HomeWiFi'
+                        multiline: False
+                        size_hint_y: None
+                        height: dp(46)
+                        font_size: sp(16)
+                        padding: dp(10), dp(13)
+                        background_normal: ''
+                        background_active: ''
+                        background_color: 0, 0, 0, 0
+                        foreground_color: DARK
+                        cursor_color: DARK
+                        hint_text_color: MUTED
+
+                # ---- Wi-Fi password
+                BoxLayout:
+                    size_hint_y: None
+                    height: dp(24)
+                    padding: dp(4), 0
+                    H2:
+                        text: 'Wi-Fi password'
+                        font_size: sp(15)
+                        size_hint_x: 1
+                    LinkLabel:
+                        text: 'Hide' if root.show_password else 'Show'
+                        size_hint_x: None
+                        width: dp(52)
+                        on_release: root.show_password = not root.show_password
+                Card:
+                    bg_color: (.985, .965, .93, 1)
+                    radius: dp(18)
+                    padding: dp(4)
+                    TextInput:
+                        id: pass_in
+                        password: not root.show_password
+                        hint_text: 'Wi-Fi password'
+                        multiline: False
+                        size_hint_y: None
+                        height: dp(46)
+                        font_size: sp(16)
+                        padding: dp(10), dp(13)
+                        background_normal: ''
+                        background_active: ''
+                        background_color: 0, 0, 0, 0
+                        foreground_color: DARK
+                        cursor_color: DARK
+                        hint_text_color: MUTED
+
+                # ---- backend address (separate from the Wi-Fi details)
+                Row:
+                    padding: dp(4), 0
+                    H2:
+                        text: 'Backend address'
+                        font_size: sp(15)
+                Card:
+                    bg_color: (.985, .965, .93, 1)
+                    radius: dp(18)
+                    padding: dp(4)
+                    TextInput:
+                        id: server_in
+                        hint_text: 'http://192.168.1.10:8000'
+                        multiline: False
+                        size_hint_y: None
+                        height: dp(46)
+                        font_size: sp(15)
+                        padding: dp(10), dp(13)
+                        background_normal: ''
+                        background_active: ''
+                        background_color: 0, 0, 0, 0
+                        foreground_color: DARK
+                        cursor_color: DARK
+                        hint_text_color: MUTED
+
+                # ---- app key (a phone build has no app_key.txt to read)
+                Row:
+                    padding: dp(4), 0
+                    H2:
+                        text: 'App key'
+                        font_size: sp(15)
+                    LinkLabel:
+                        text: 'Hide' if root.show_password else 'Show'
+                        size_hint_x: None
+                        width: dp(52)
+                        on_release: root.show_password = not root.show_password
+                Card:
+                    bg_color: (.985, .965, .93, 1)
+                    radius: dp(18)
+                    padding: dp(4)
+                    TextInput:
+                        id: key_in
+                        password: not root.show_password
+                        hint_text: 'APP_API_KEY from backend/.env'
+                        multiline: False
+                        size_hint_y: None
+                        height: dp(46)
+                        font_size: sp(15)
+                        padding: dp(10), dp(13)
+                        background_normal: ''
+                        background_active: ''
+                        background_color: 0, 0, 0, 0
+                        foreground_color: DARK
+                        cursor_color: DARK
+                        hint_text_color: MUTED
+
                 Btn:
-                    text: 'Check status'
-                    bg_color: CREAM
+                    text: 'Sending...' if root.busy else 'Save & Connect'
+                    icon: 'set_tune'
+                    bg_color: MINT
                     edge_color: DARK
-                    outline: dp(1.5)
-                    height: dp(34)
-                    font_size: sp(14)
+                    height: dp(46)
+                    font_size: sp(16)
                     disabled: root.busy
-                    on_release: app.wifi_refresh_status(root)
-                Btn:
-                    text: 'Forget Wi-Fi'
-                    bg_color: CREAM
-                    edge_color: DARK
-                    outline: dp(1.5)
+                    on_release: app.wifi_save(root)
+
+                Row:
                     height: dp(34)
-                    font_size: sp(14)
-                    disabled: root.busy
-                    on_release: app.wifi_forget(root)
+                    spacing: dp(10)
+                    Btn:
+                        text: 'Check status'
+                        bg_color: CREAM
+                        edge_color: DARK
+                        outline: dp(1.5)
+                        height: dp(34)
+                        font_size: sp(14)
+                        disabled: root.busy
+                        on_release: app.wifi_refresh_status(root)
+                    Btn:
+                        text: 'Forget Wi-Fi'
+                        bg_color: CREAM
+                        edge_color: DARK
+                        outline: dp(1.5)
+                        height: dp(34)
+                        font_size: sp(14)
+                        disabled: root.busy
+                        on_release: app.wifi_forget(root)
 
 # ============================================================ work in progress
 <WipScreen>:
