@@ -48,7 +48,8 @@ STATUS_WAIT = 40.0                    # how long to wait for the Wi-Fi result
 # checking the backend, so 40s covers a full attempt. 'server_unreachable' is a
 # real answer - the board joined the Wi-Fi but cannot see the laptop - and it
 # used to be ignored, which made the app report a timeout instead.
-RESULT_STAGES = ('connected', 'failed', 'server_unreachable', 'ready')
+# 'found' is the answer to cmd=find: the board located the laptop by itself.
+RESULT_STAGES = ('connected', 'failed', 'server_unreachable', 'ready', 'found')
 
 # The board ends a message at a blank line. ble_android.py joins the command's
 # lines itself, so it adds this marker when it sends the block.
@@ -133,6 +134,14 @@ class WifiConfigurator:
             return
         self._run(self._do_status())
 
+    def find_backend(self):
+        """Ask the board to look for the laptop on this Wi-Fi and report its address."""
+        self._emit('searching', 'Asking the ESP32 to find the backend...')
+        if platform == 'android':
+            self._android('cmd=find', False)
+            return
+        self._run(self._do_find())
+
     def forget(self):
         if platform == 'android':
             self._android('cmd=forget', False)
@@ -153,8 +162,9 @@ class WifiConfigurator:
             self._emit('failed', str(exc))
 
     # ------------------------------------------------------------ plumbing
-    def _emit(self, stage, message, ip='-'):
-        Clock.schedule_once(lambda dt: self._on_status(stage, message, ip), 0)
+    def _emit(self, stage, message, ip='-', server=''):
+        Clock.schedule_once(
+            lambda dt: self._on_status(stage, message, ip, server), 0)
 
     def _run(self, coro):
         """Start the asyncio loop once, then hand this job to it."""
@@ -210,8 +220,11 @@ class WifiConfigurator:
             if fields:
                 buffer['text'] = ''
                 done['fields'] = fields
+                server = fields.get('server', '')
+                if server == '-':
+                    server = ''      # the board says "-" until Wi-Fi is really up
                 self._emit(fields['stage'], fields.get('message', ''),
-                           fields.get('ip', '-'))
+                           fields.get('ip', '-'), server)
                 if want_result and fields['stage'] in RESULT_STAGES:
                     done['event'].set()
 
@@ -266,6 +279,23 @@ class WifiConfigurator:
         async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
             await self._write_blocks(client, 'cmd=status')
             fields = await self._listen(client, want_result=False, seconds=8.0)
+            if fields is None:
+                raise RuntimeError('The ESP32 did not answer')
+
+    async def _do_find(self):
+        from bleak import BleakClient
+
+        self._emit('searching', 'Searching for the ESP32...')
+        device = await self._find_device()
+        if device is None:
+            raise RuntimeError('No ESP32 found nearby')
+
+        self._emit('connecting', 'Found it. Connecting...')
+        async with BleakClient(device, timeout=CONNECT_TIMEOUT) as client:
+            # The board broadcasts to the whole Wi-Fi and answers with the laptop
+            # address it found, so nobody has to read an IP off the laptop.
+            await self._write_blocks(client, 'cmd=find')
+            fields = await self._listen(client, want_result=False, seconds=15.0)
             if fields is None:
                 raise RuntimeError('The ESP32 did not answer')
 

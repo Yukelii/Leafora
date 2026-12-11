@@ -106,17 +106,15 @@ Lab Activity 1. Every accepted reading is also appended to
 `backend/data/readings.jsonl`, so the history is still there after you restart
 the backend.
 
-Then find the PC's local IP address:
+**You do NOT need to find the PC's IP any more.** The board asks the network
+"where is the Leafora backend?" when it joins a Wi-Fi, and the backend on this
+PC answers with its own address. That works on every new router or hotspot with
+no edit and no re-upload. See Part 4d for what makes it work.
 
-```
-ipconfig
-```
-
-Look under the Wi-Fi adapter for **IPv4 Address**.
-On this PC it is **192.168.18.9**, and the sketch is already set to it.
-It changes whenever you join a different Wi-Fi router - edit the sketch and upload again.
-If the router gives you a different address later, edit `SERVER_URL` in
-the sketch and upload again.
+The old hand-typed address still exists as a fallback: if nothing answers the
+question, the board uses whatever `SERVER_URL_DEFAULT` in the sketch says, and
+you can still type one in the app. It is only needed on a network that blocks
+device-to-device traffic (some campus Wi-Fi does).
 
 ---
 
@@ -221,41 +219,31 @@ local Bluetooth link into the board's flash, and the sketch never prints it.
 
 ## Part 4c - Switching to a phone hotspot (for the presentation)
 
-A hotspot works, but the laptop changes address, so **two things** change, not
-one. The board joining the hotspot is only half of it.
+A hotspot works and **you no longer have to change any address**. The board
+joins the hotspot, asks the network where the backend is, and the backend on the
+laptop answers with the laptop's new hotspot address by itself.
 
-**1. Find the laptop's new address** (on the phone-hotspot network):
-
-```
-ipconfig
-```
-
-Read the IPv4 address of the Wi-Fi adapter. A phone hotspot is usually
-`172.20.10.x` (iPhone) or `192.168.43.x` (Android). The laptop must be on the
-hotspot and the backend running (`start_server.bat`) before you continue.
-
-**2. Allow port 8000 on Public networks.** Windows marks a hotspot as a
-*Public* network, and the existing firewall rule only covers *Private*.
-Open PowerShell **as Administrator** and run:
+**1. The backend must be running before you connect.** Double-click
+`start_server.bat` and leave its window open. It also opens UDP 8001 in the
+firewall, which is the port that makes the automatic finding work. On a
+*Public* network (Windows treats a hotspot as Public) run this once in
+PowerShell **as Administrator** so nothing is blocked:
 
 ```
 New-NetFirewallRule -DisplayName "Leafora Backend 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Any
+New-NetFirewallRule -DisplayName "Leafora Discovery 8001" -Direction Inbound -Protocol UDP -LocalPort 8001 -Action Allow -Profile Any
 ```
 
-`-Profile Any` covers Private **and** Public. This replaces the old rule
-rather than adding a second one - if it says the rule already exists, set it
-with: `Set-NetFirewallRule -DisplayName "Leafora Backend 8000" -Profile Any`.
-
-**3. In the app:** Settings > **Configure Wi-Fi**
+**2. In the app:** Settings > **Configure Wi-Fi**
 
 | Field | What to type |
 |---|---|
 | Wi-Fi name (SSID) | the hotspot name **exactly** - set a simple one like `LeaforaTest` |
 | Wi-Fi password | the hotspot password, at least 8 characters |
-| Backend address | `http://<laptop IPv4 from step 1>:8000` |
+| Backend address | **leave it alone** - tap **Find backend** and it fills itself in |
 
-Tap **Save & Connect**. The app remembers the name and address, so the next
-time you only change a field or two.
+Tap **Find backend**, then **Save & Connect**. The app remembers everything, so
+the next time it is one tap.
 
 **4. The board's answer tells you which half is wrong:**
 
@@ -264,15 +252,39 @@ time you only change a field or two.
 | `Wi-Fi joined` then `Wi-Fi Connected` | both halves work | nothing - readings arrive within a minute |
 | `Connection Failed - Network name not found` | board cannot see the hotspot | same name, and 2.4 GHz hotspot only |
 | `Connection Failed - Wrong password` | password mismatch | retype it, tap **Show** to check |
-| `Wi-Fi OK, server not reachable` | hotspot fine, laptop unreachable | firewall rule from step 2, or a wrong IP |
+| `Wi-Fi OK, server not reachable` | hotspot fine, but no backend answered | the backend window must be open, and the firewall rules from step 1 must exist |
 
-**5. Going back to home Wi-Fi** is the same steps with the home name,
-password, and the laptop's home address.
+On `server not reachable`, tap **Find backend** in the popup. The board repeats
+the search and reports the address it found; the app then uses that address for
+the Vitals card as well. If it still finds nothing, the network is blocking
+device-to-device traffic - then, and only then, type the address yourself.
+
+**5. Going back to home Wi-Fi** is the same steps: the home name and password,
+then **Find backend** again. Nothing else changes.
 
 > **Hotspot tips:** iPhone: Settings > Personal Hotspot > **Maximize
 > Compatibility ON** (that makes it 2.4 GHz). Android: Hotspot > **2.4 GHz**
 > band. Keep the hotspot screen open - some phones stop it when idle, and the
 > laptop may sleep too, which kills the backend.
+
+---
+
+## Part 4d - Why the address now fills itself in
+
+Three small pieces make it work, and they must agree on one number:
+
+| Piece | Where | What it does |
+|---|---|---|
+| The question | `leafora_upload.ino` | after joining Wi-Fi, broadcasts `LEAFORA-PROBE` to the whole network |
+| The answer | `backend/app/net/discovery.py` | listens on UDP **8001** and replies with the HTTP port |
+| The reading | both sides | the laptop's IP is taken from the reply packet, never typed |
+
+That is why the backend prints its own address in the Serial Monitor as
+`Discovery: backend found at http://...`, and why the app's Vitals card starts
+working without you pasting an address anywhere.
+
+If someone sets `DISCOVERY_PORT=` to an empty value in `backend/.env`, the
+feature switches off and the old typed-address behaviour comes back.
 
 ---
 
@@ -282,6 +294,7 @@ Upload, open Serial Monitor at 115200. What you should see:
 
 ```
 Wi-Fi connected. ESP32 IP: 192.168.1.57
+Discovery: backend found at http://192.168.1.10:8000
 ----- READING -----
 Soil raw ADC: 1240  |  Soil moisture: 90.7%
 Temperature: 29.4 C  |  Humidity: 68.0%

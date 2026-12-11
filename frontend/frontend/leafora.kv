@@ -2594,6 +2594,11 @@
                 H2:
                     text: 'Backend address'
                     font_size: sp(15)
+                LinkLabel:
+                    text: 'Looking...' if root.scanning else 'Find backend'
+                    size_hint_x: None
+                    width: dp(110)
+                    on_release: app.wifi_find_backend(root)
             Card:
                 bg_color: (.985, .965, .93, 1)
                 radius: dp(18)

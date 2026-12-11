@@ -51,6 +51,44 @@ def _read_env_files():
 _read_env_files()
 
 
+def usable_lan_ip(ip):
+    """Can another device on the Wi-Fi actually reach this address?
+
+    Windows gives this laptop several IPv4 addresses and only one of them is on
+    the real Wi-Fi. The rest belong to hidden virtual adapters: WSL (Hyper-V),
+    Docker, a VPN tunnel, or a '169.254.' link-local one. They answer when tested
+    on the laptop itself, so the mistake only shows up later, as a phone and an
+    ESP32 that join the same Wi-Fi and then cannot reach the backend at all.
+    Loopback and link-local are therefore always refused, and the caller falls
+    back to the address the backend reports about itself (see discover_backend).
+    """
+    ip = (ip or '').strip()
+    if not ip:
+        return ''
+    if ip.startswith('127.'):          # a loopback address never leaves the PC
+        return ''
+    if ip.startswith('169.254.'):      # link-local: a card that never got an address
+        return ''
+    return ip
+
+
+def url_is_reachable_lan(url):
+    """True when a saved backend URL points at an address other devices can reach.
+
+    Used to throw away a remembered address that came from another Wi-Fi network
+    or from a virtual card (WSL, Docker, VPN), instead of letting every request
+    to the Vitals card fail against it.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit((url or '').strip()).hostname or ''
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return bool(usable_lan_ip(host))
+
+
 def _lan_ip():
     """This machine's LAN address, so the app follows the laptop when its IP changes."""
     try:
@@ -59,7 +97,37 @@ def _lan_ip():
         sock.connect(('8.8.8.8', 80))      # nothing is sent, this only picks the route
         ip = sock.getsockname()[0]
         sock.close()
-        return ip
+        return usable_lan_ip(ip)
+    except Exception:
+        return ''
+
+
+#: UDP port the backend answers "where are you?" probes on.
+#: Must match DISCOVERY_PORT in backend/app/net/discovery.py.
+DISCOVERY_PORT = 8001
+DISCOVERY_PROBE = b"LEAFORA-PROBE"
+DISCOVERY_REPLY = "LEAFORA-PORT="
+
+
+def discover_backend(timeout=2.0):
+    """Broadcast the probe and return 'http://<laptop>:<port>', or ''.
+
+    The laptop's address changes with every Wi-Fi network. Instead of asking the
+    user to read it off the laptop and type it in, the backend answers this
+    probe with its port, and its IP comes from the reply packet itself.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(timeout)
+            sock.sendto(DISCOVERY_PROBE, ('255.255.255.255', DISCOVERY_PORT))
+            while True:
+                data, addr = sock.recvfrom(256)
+                text = data.decode('utf-8', 'ignore').strip()
+                if not text.startswith(DISCOVERY_REPLY):
+                    continue      # some other program talking on this port
+                port = text[len(DISCOVERY_REPLY):].split()[0]
+                return 'http://%s:%s' % (addr[0], port)
     except Exception:
         return ''
 
@@ -67,7 +135,7 @@ def _lan_ip():
 # LEAFORA_API_URL still wins when you set it; otherwise the backend is assumed to
 # run on this PC, at the address the phone would use to reach it.
 API_BASE_URL = os.environ.get("LEAFORA_API_URL") or \
-    ("http://%s:8000" % (('192.168.18.9' if platform == 'android' else _lan_ip()) or '127.0.0.1'))
+    ("http://%s:8000" % (_lan_ip() or '127.0.0.1'))
 SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
 TIMEOUT = 30

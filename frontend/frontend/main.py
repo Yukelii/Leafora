@@ -754,10 +754,11 @@ class WifiSetupPopup(ModalView):
     busy = BooleanProperty(False)          # True while a BLE job is running
     connected_ok = BooleanProperty(False)  # True once the board reports a link
     show_password = BooleanProperty(False) # the eye toggle
+    scanning = BooleanProperty(False)      # True while looking for the backend
     device_hint = StringProperty(
         'Power the ESP32 on and keep it near this device.\n'
-        'Switching to a phone hotspot? Type the hotspot name exactly, and the '
-        "laptop's new IP in Backend address.")
+        'The backend address is filled in for you: tap \u201cFind backend\u201d '
+        'and the app asks the ESP32 which laptop to talk to.')
 
 
 class WipScreen(Screen):
@@ -855,10 +856,16 @@ class LeaforaApp(App):
                 self.remembered_ssid = saved.get('ssid', '')
                 self.remembered_server = saved.get('server', '')
                 self.api_key = saved.get('api_key', '')
-                if self.remembered_server:
-                    api_client.API_BASE_URL = self.remembered_server
-                if self.api_key:
-                    api_client.set_app_key(self.api_key)
+            # A remembered address from an older Wi-Fi network would make every
+            # Vitals request fail on the new one, so it is dropped unless the
+            # address is one a phone or a board can actually reach.
+            if self.remembered_server and api_client.url_is_reachable_lan(self.remembered_server):
+                api_client.API_BASE_URL = self.remembered_server
+            elif self.remembered_server:
+                print('DROPPED STALE BACKEND ADDRESS:', self.remembered_server)
+                self.remembered_server = ''
+            if self.api_key:
+                api_client.set_app_key(self.api_key)
         except Exception as exc:
             print('PREFS LOAD ERROR:', exc)
         self.bind(pref_watering=self.save_prefs, pref_health=self.save_prefs)
@@ -938,31 +945,79 @@ class LeaforaApp(App):
 
     # ------------------------------------------------------- Wi-Fi setup (BLE)
     def _local_ip(self):
-        """This laptop's LAN IP, the address the ESP32 has to post to."""
+        """This laptop's LAN IP, the address the ESP32 has to post to.
+
+        Windows hands this PC several addresses and only one of them is on the
+        real Wi-Fi; the rest are virtual adapters (WSL/Hyper-V, Docker, VPN) that
+        cannot be reached from a phone or a board. usable_lan_ip() refuses those,
+        so a fake address is never put in front of the user again.
+        """
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(0.5)
             s.connect(('8.8.8.8', 80))          # no data is sent, only routing
             ip = s.getsockname()[0]
             s.close()
-            return ip
+            return api_client.usable_lan_ip(ip)
         except Exception:
             return ''
 
     def suggested_server_url(self):
-        """http://<laptop LAN IP>:<port of API_BASE_URL>"""
-        if platform == 'android':
-            # The phone cannot see the laptop's address. Last one that worked,
-            # otherwise whatever API_BASE_URL holds.
-            return self.remembered_server or api_client.API_BASE_URL
-        ip = self._local_ip()
-        port = '8000'
+        """The backend address to put in the form, best source first.
+
+        Ordered so the user never needs to know an IP:
+        1. the last address that answered (one cheap health check),
+        2. the address the backend reports about itself on this Wi-Fi,
+        3. on the laptop itself, the route to the internet (its Wi-Fi card).
+
+        A phone is never guessed: its own address is the phone's, not the
+        laptop's, so on Android this returns '' and the popup asks for the
+        Find backend button instead of showing an address that cannot work.
+        """
         base = api_client.API_BASE_URL.rstrip('/')
+        port = '8000'
         if ':' in base.rsplit('/', 1)[-1]:
             port = base.rsplit(':', 1)[-1]
+
+        if self.remembered_server:
+            import requests
+            try:
+                requests.get(self.remembered_server.rstrip('/') + '/api/health',
+                             timeout=1.5)
+                return self.remembered_server
+            except Exception:
+                pass                      # that laptop address is gone
+
+        found = api_client.discover_backend(timeout=1.5)
+        if found:
+            return found
+
+        if platform == 'android':
+            return ''                     # the phone cannot know the laptop's IP
+
+        ip = self._local_ip()
         if not ip or base.startswith('http://127.') or base.startswith('http://localhost'):
             return base                    # backend is on this PC; keep as is
         return 'http://' + ip + ':' + port
+
+    def wifi_find_backend(self, popup=None):
+        """Look for the backend ourselves, then ask the board to look too."""
+        popup = popup or self._wifi_popup
+        if popup is None:
+            return
+        popup.scanning = True
+        found = api_client.discover_backend()
+        if found:
+            popup.ids.server_in.text = found
+            api_client.API_BASE_URL = found
+            self._save_wifi_choice(self.remembered_ssid, found, self.api_key)
+            self.wifi_setup_stage = 'ready'
+            self.wifi_setup_text = 'Backend found: ' + found
+        else:
+            self.wifi_setup_text = 'Looking for the backend through the ESP32...'
+        popup.scanning = False
+        # The board knows the network the sensor actually joined, so it looks too.
+        self._ble.find_backend()
 
     def open_wifi_setup(self):
         ok, why = self._ble.available()
@@ -971,7 +1026,12 @@ class LeaforaApp(App):
             self.root.get_screen('wip').feature = why
             return
         popup = WifiSetupPopup()
-        popup.ids.server_in.text = self.suggested_server_url()
+        suggested = self.suggested_server_url()
+        popup.ids.server_in.text = suggested
+        if not suggested:
+            # A phone could not find the laptop by itself: say what to tap rather
+            # than filling the box with an address that cannot work.
+            popup.status_text = ('Tap Find backend, or type the laptop address.')
         popup.ids.ssid_in.text = self.remembered_ssid
         popup.ids.key_in.text = self.api_key
         popup.bind(on_dismiss=self._wifi_closed)
@@ -1013,6 +1073,13 @@ class LeaforaApp(App):
             self.wifi_setup_text = 'Enter the Wi-Fi name (SSID) first.'
             return
         self.wifi_setup_stage = 'searching'
+        # An empty or unusable address is filled in by asking the network, so a
+        # person never has to read an IP off the laptop and type it again.
+        if not api_client.url_is_reachable_lan(server):
+            found = api_client.discover_backend(timeout=1.5)
+            if found:
+                server = found
+                popup.ids.server_in.text = found
         from urllib.parse import urlsplit
         try:
             parsed = urlsplit(server)
@@ -1056,6 +1123,9 @@ class LeaforaApp(App):
         elif stage == 'server_unreachable':
             self.node_wifi = 'Wi-Fi OK, server not reachable'
             self.node_live = False
+            if 'Tap Find backend' not in self.wifi_setup_text:
+                # The one thing that fixes this: let the app look for the laptop.
+                self.wifi_setup_text += ' Tap Find backend.'
         elif stage in ('failed', 'ready'):
             self.node_wifi = 'Wi-Fi not connected'
             self.node_live = False
@@ -1066,7 +1136,21 @@ class LeaforaApp(App):
             popup.busy = stage in ('searching', 'connecting', 'waiting', 'connecting_wifi')
             popup.connected_ok = stage in ('connected', 'wifi_joined')
 
-    def _on_status(self, stage, message, ip='-'):
+    def _on_status(self, stage, message, ip='-', server=''):
+        """The board spoke. A reported backend address is adopted here."""
+        if server and server != '-' and server.rstrip('/') != api_client.API_BASE_URL:
+            # The board found the laptop on this network and told us where it is,
+            # so the app follows it without anyone typing an IP.
+            api_client.API_BASE_URL = server.rstrip('/')
+            self.remembered_server = api_client.API_BASE_URL
+            print('BACKEND ADDRESS FROM BOARD:', api_client.API_BASE_URL)
+            try:
+                popup = self._wifi_popup
+                if popup is not None and not popup.ids.server_in.text.strip():
+                    popup.ids.server_in.text = api_client.API_BASE_URL
+                self._save_wifi_choice(self.remembered_ssid, api_client.API_BASE_URL, self.api_key)
+            except Exception as exc:
+                print('PREFS SAVE ERROR:', exc)
         self._wifi_status(stage, message, ip)
 
 
