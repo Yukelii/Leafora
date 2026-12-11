@@ -9,5 +9,6 @@ numpy>=1.26,<3.0
 requests>=2.31,<3.0
 
 # ML runtime. TensorFlow ships as manylinux wheels for x86_64, which is what
-# Render (Docker) uses. Pinned to the version used for training.
-tensorflow-cpu>=2.16,<2.20
+# Render (Docker) uses. Lower bound only: Python 3.13 needs 2.20+ wheels, and older
+# pins have no build for it.
+tensorflow-cpu>=2.16

@@ -21,6 +21,7 @@ from app.api.errors import install_error_handlers
 from app.config import settings
 from app.decision.diagnosis import DiagnosisEngine, DiagnosisSettings
 from app.ml.inference import ModelService
+from app.net.discovery import DiscoveryService
 from app.pages import router as pages_router
 from app.services.prediction_service import PredictionService
 from app.services.sensor_service import SensorService
@@ -52,7 +53,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Inference disabled: /api/predict will return 503 until a model is exported "
             "and MODEL_PATH points at it."
         )
+    # So the ESP32 and the app can find this laptop after a Wi-Fi change with
+    # no address typed anywhere. A busy port never stops the API: the service
+    # logs it and carries on.
+    discovery: DiscoveryService | None = app.state.discovery_service
+    if discovery is not None:
+        await discovery.start()
     yield
+    if discovery is not None:
+        await discovery.stop()
     model_service.unload()
     logger.info("Leafora API stopped")
 
@@ -125,6 +134,12 @@ def create_app() -> FastAPI:
     # API keys are read once from the environment. Empty means nothing matches.
     app.state.app_api_key = settings.api_key
     app.state.device_api_keys = settings.device_api_keys
+    # Answer the "where is the backend?" probe on the local network.
+    app.state.discovery_service = (
+        DiscoveryService(http_port=settings.http_port, port=settings.discovery_port)
+        if settings.discovery_port
+        else None
+    )
     # Rule-based layer: separate from the classifier on purpose. It never touches
     # the image and never changes a probability.
     app.state.diagnosis_engine = DiagnosisEngine(

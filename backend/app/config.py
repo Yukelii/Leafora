@@ -56,6 +56,17 @@ def _env_list(name: str, default: str) -> list[str]:
     return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
 
 
+def _env_optional_port(name: str, default: int) -> int | None:
+    """Port from the environment, or None when the value is set to empty."""
+    raw = os.getenv(name)
+    if raw is not None and not raw.strip():
+        return None
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
 def _env_optional_path(name: str, default: Path) -> Path | None:
     """Path from the environment, or None when the value is set to empty.
 
@@ -204,6 +215,13 @@ class Settings:
 
     # --- server -------------------------------------------------------------
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
+    #: The port uvicorn is serving on. Reported to devices that ask for it.
+    http_port: int = field(default_factory=lambda: int(os.getenv("PORT", "8000")))
+    #: UDP port the ESP32 and the app use to find this backend automatically.
+    #: Set DISCOVERY_PORT to an empty value to switch the feature off.
+    discovery_port: int | None = field(
+        default_factory=lambda: _env_optional_port("DISCOVERY_PORT", 8001)
+    )
     cors_origins: list[str] = field(
         default_factory=lambda: _env_list(
             "CORS_ORIGINS",
