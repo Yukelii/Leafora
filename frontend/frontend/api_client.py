@@ -138,6 +138,7 @@ API_BASE_URL = os.environ.get("LEAFORA_API_URL") or \
     ("http://%s:8000" % (_lan_ip() or '127.0.0.1'))
 SCAN_ENDPOINT = "/api/predict"
 LATEST_SENSOR_ENDPOINT = "/api/sensors/latest"
+HISTORY_SENSOR_ENDPOINT = "/api/sensors/history"
 TIMEOUT = 30
 
 # The key typed into Settings on this device (a phone build has no files to read).
@@ -263,6 +264,29 @@ def fetch_latest_sensor(on_ok, on_err):
             }
             Clock.schedule_once(lambda dt: on_ok(data))
         except Exception as exc:  # server down, bad JSON, wrong IP...
+            msg = str(exc)
+            Clock.schedule_once(lambda dt: on_err(msg))
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def fetch_sensor_history(on_ok, on_err, limit=20):
+    """Read the newest readings, each with its interpretation.
+
+    on_ok(list_of_readings) or on_err(str), always on the Kivy main thread.
+    Each item is the dict the backend returns: values, per-measurement status
+    and explanation, a suggestion, and a stale flag.
+    """
+    def work():
+        try:
+            import requests
+            resp = requests.get(API_BASE_URL + HISTORY_SENSOR_ENDPOINT,
+                                params={"limit": limit},
+                                headers=_api_headers(), timeout=10)
+            resp.raise_for_status()
+            items = resp.json().get("readings") or []
+            Clock.schedule_once(lambda dt: on_ok(items))
+        except Exception as exc:
             msg = str(exc)
             Clock.schedule_once(lambda dt: on_err(msg))
 

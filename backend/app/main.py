@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import diagnosis, health, predict, sensors
+from app.api import diagnosis, health, history, predict, sensors
 from app.api.errors import install_error_handlers
 from app.config import settings
 from app.decision.diagnosis import DiagnosisEngine, DiagnosisSettings
@@ -167,6 +167,7 @@ def create_app() -> FastAPI:
     app.include_router(predict.router, prefix="/api")
     app.include_router(diagnosis.router, prefix="/api")
     app.include_router(sensors.router, prefix="/api")
+    app.include_router(history.router, prefix="/api")
     # Browser page for the demo; not part of the API contract.
     app.include_router(pages_router)
 

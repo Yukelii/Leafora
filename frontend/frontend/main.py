@@ -716,15 +716,77 @@ EVENTS = [
 
 
 class HistoryScreen(Screen):
-    def on_kv_post(self, base):
-        for ev in EVENTS:
-            self.add_event(ev, top=False)
+    """Recent sensor readings, each with its plain-language meaning.
+
+    The list comes from the backend (readings, then interpretation, then a
+    suggestion). It describes growing conditions only, never plant health.
+    """
+
+    def on_pre_enter(self, *args):
+        self.ids.status_line.text = 'Loading readings...'
+        api_client.fetch_sensor_history(self._history_ok, self._history_failed)
+
+    def _history_failed(self, msg):
+        print('HISTORY ERROR:', msg)
+        self.ids.timeline.clear_widgets()
+        self.ids.event_count.text = ''
+        self.ids.status_line.text = 'Could not load readings. Check the backend connection.'
+
+    def _history_ok(self, items):
+        tl = self.ids.timeline
+        tl.clear_widgets()
+        if not items:
+            self.ids.event_count.text = '0 Readings'
+            self.ids.status_line.text = ('No readings yet. Once the garden node sends data, '
+                                         'it appears here.')
+            self.ids.latest_soil.text = '--'
+            self.ids.latest_temp.text = '--'
+            return
+
+        newest = items[-1]                     # the backend sends oldest first
+        measures = newest['interpretation']
+        self.ids.latest_soil.text = self._short(measures['soil_moisture'], '%')
+        self.ids.latest_temp.text = self._short(measures['temperature'], '\u00b0C')
+        if newest.get('stale'):
+            self.ids.status_line.text = 'The newest reading is old. Check the garden node.'
+        else:
+            self.ids.status_line.text = newest.get('note', '')
+
+        for item in reversed(items):           # newest first in the list
+            tl.add_widget(self._row(item))
+        self.ids.event_count.text = f'{len(items)} Readings'
 
     def add_event(self, ev, top=True):
+        """Show a care note on this screen until the next reload from the backend."""
         tl = self.ids.timeline
         tl.add_widget(EventRow(**ev), index=len(tl.children) if top else 0)
-        self.ids.event_count.text = f'{len(tl.children)} Events Logged'
+        self.ids.event_count.text = f'{len(tl.children)} Items Logged'
 
+    @staticmethod
+    def _short(measure, unit):
+        if measure['value'] is None:
+            return '--'
+        return f"{measure['value']:.1f}{unit}  {measure['status']}"
+
+    def _row(self, item):
+        measures = item['interpretation']
+        when = item['timestamp'][:16].replace('T', ' ') + ' UTC'
+        if item.get('stale'):
+            tag, bg, dot = 'Stale reading', T.CREAM, T.PILL_GRAY
+        elif item.get('needs_attention'):
+            tag, bg, dot = 'Needs attention', T.PEACH, T.PEACH
+        else:
+            tag, bg, dot = 'Steady', T.MINT_L, T.MINT
+        lines = [f"{m['measurement']}: {self._short(m, m['unit'])}. {m['explanation']}"
+                 for m in measures.values()]
+        lines.append('Suggestion: ' + item.get('suggestion', ''))
+        return EventRow(
+            icon='antenna', when=when, tag=tag, bg=bg, dot=dot,
+            title=f"Soil {measures['soil_moisture']['status']}, "
+                  f"Temp {measures['temperature']['status']}, "
+                  f"Humidity {measures['humidity']['status']}",
+            body='\n'.join(lines),
+        )
 
 class NoteNewScreen(Screen):
     hue = ColorProperty(T.MINT)
